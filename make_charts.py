@@ -456,6 +456,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 </div>
 </section>
 
+<section class="card c12"><h2>Sky view: the next 48 hours over Gardner &amp; Olathe</h2><div id="sky2d"></div></section>
+
 <section class="card c12"><h2>HRRR analysis at Olathe (last balloon time: <span id="sfcTime"></span>)</h2><div class="stats" id="stats"></div></section>
 
 <section class="card c7"><h2>Skew-T</h2>
@@ -1675,7 +1677,8 @@ const cols = [['label','Time'],['source','Source'],['fxx','Lead (h)',0],['point'
 const all = SUMMARY.slice().sort((a,b)=> b.valid_utc.localeCompare(a.valid_utc) || b.source.localeCompare(a.source) || (Number(a.fxx)||0)-(Number(b.fxx)||0) || a.point.localeCompare(b.point));
 document.getElementById('all').innerHTML = '<tr>' + cols.map(c=>`<th>${c[1]}</th>`).join('') + '</tr>' +
   all.map(r => '<tr>' + cols.map(([k,,d]) => `<td>${typeof r[k]==='number' ? f(r[k], d ?? 0) : (r[k] === 'observed' ? 'Balloon' : (r[k] ?? '–'))}</td>`).join('') + '</tr>').join('');
-</script></body></html>
+</script>
+<script>__SKYJS__</script></body></html>
 """
 
 
@@ -1758,7 +1761,8 @@ def build_dashboard(data: Path, stamps: list[str]):
           for s in stamps]
     now = pd.Timestamp.now(tz=LOCAL_TZ)
     hour = now.hour % 12 or 12
-    html = (DASH_TEMPLATE
+    sky = Path(__file__).resolve().parent / "sky2d.js"
+    html = (DASH_TEMPLATE.replace("__SKYJS__", sky.read_text(encoding="utf-8") if sky.exists() else "")
             .replace("__SUMMARY__", json.dumps(records(summ)))
             .replace("__SURFACE__", json.dumps(records(sfc)))
             .replace("__STAMPS__", json.dumps(st))
