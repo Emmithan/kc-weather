@@ -803,9 +803,15 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     const cards = days.map(x => { const m = x.day || x.night; return {key: x.key, title: x.day ? x.day.name.replace('This Afternoon', 'Today') : 'Tonight', ic: icon(m.short, !!x.day), short: m.short,
       hi: x.day && x.day.temp_f, lo: x.night && x.night.temp_f, pop: Math.max((x.day || {}).pop || 0, (x.night || {}).pop || 0), wind: m.wind,
       detail: [x.day, x.night].filter(Boolean).map(q => `<b>${q.name}:</b> ${q.detail}`).join('<br><br>')}; });
-    const mline = key => Object.entries(d.models).map(([mn, j]) => { const i = j.daily.time.indexOf(key); if (i < 0 || j.daily.temperature_2m_max[i] == null) return '';
+    // Model highs/lows that match NWS: daytime high (7 AM-7 PM) and the overnight low that follows (6 PM-9 AM)
+    const nextDay = k => { const t = new Date(k + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); };
+    const span = (j, a, b) => { const v = []; j.hourly.time.forEach((t, i) => { if (t >= a && t <= b && j.hourly.temperature_2m[i] != null) v.push(j.hourly.temperature_2m[i]); }); return v; };
+    const dayHi = (j, k) => { const v = span(j, k + 'T07:00', k + 'T19:00'); return v.length >= 8 ? Math.round(Math.max(...v)) : null; };
+    const nightLo = (j, k) => { const v = span(j, k + 'T18:00', nextDay(k) + 'T09:00'); return v.length >= 10 ? Math.round(Math.min(...v)) : null; };
+    const mline = key => Object.entries(d.models).map(([mn, j]) => { const i = j.daily.time.indexOf(key); const hi = dayHi(j, key), lo = nightLo(j, key);
+      if (i < 0 || (hi == null && lo == null)) return '';
       const q = j.daily.precipitation_sum[i] || 0, sn = j.daily.snowfall_sum[i] || 0;
-      return `<b style="color:${MCOL[mn]}">${mn}</b> ${Math.round(j.daily.temperature_2m_max[i])}°/${Math.round(j.daily.temperature_2m_min[i])}°` + (q >= 0.01 ? `, ${q.toFixed(2)}" precip` : ', dry') + (sn >= 0.1 ? `, ${sn.toFixed(1)}" snow` : ''); }).filter(Boolean).join('<br>');
+      return `<b style="color:${MCOL[mn]}">${mn}</b> ${hi ?? '–'}°/${lo ?? '–'}°` + (q >= 0.01 ? `, ${q.toFixed(2)}" precip` : ', dry') + (sn >= 0.1 ? `, ${sn.toFixed(1)}" snow` : ''); }).filter(Boolean).join('<br>');
     const dl = (k, wd) => new Date(k + 'T12:00:00').toLocaleDateString('en-US', wd ? {weekday: 'short', month: 'short', day: 'numeric'} : {month: 'short', day: 'numeric'});
     const rel = d.rel ? `${d.rel.city}, ${d.rel.state}` : p.name;
     $('userArea').innerHTML = `
@@ -824,11 +830,13 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
         <div class="chart" style="height:320px;margin-top:8px"><canvas id="uHrChart"></canvas></div>
         <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="uHrTable"></table></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
-        <div class="muted" style="margin-bottom:8px">Daily high / low from each model at this exact spot, with the NWS forecast for comparison. HRRR only reaches about 2 days out.</div>
+        <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
         <div class="chart" style="height:280px"><canvas id="uModelChart"></canvas></div>
         <div style="overflow-x:auto;margin-top:12px"><table id="uModelTable"></table></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>How accurate have the models been here?${d.now ? ` (last 7 days vs. ${d.now.station})` : ''}</h2>
         <div id="uAcc"><div class="muted">${d.now ? 'Checking the last 7 days of forecasts against the airport…' : 'No nearby airport to check against.'}</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Soundings: ${p.name}</h2>
+        <div id="uSnd"><div class="muted">Loading the nearest weather balloon and model soundings…</div></div></section>
       <div class="muted" style="font-size:12px;margin:0 4px 20px">Forecast point: ${rel} (${(+p.lat).toFixed(3)}, ${(+p.lon).toFixed(3)}) · Forecasts, alerts and observations: National Weather Service ·
         Model data: <a href="https://open-meteo.com/" style="color:#74c0fc">Open-Meteo.com</a> (CC BY 4.0) · loaded ${ago(new Date(d.fetched).toISOString())}
         · <a href="#" id="uRefresh" style="color:#74c0fc">refresh</a></div>`;
@@ -865,16 +873,17 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     if (mChart) mChart.destroy();
     const ds = [{label: 'NWS high', data: cards.map(c => c.hi ?? null), borderColor: '#e6edf3', borderWidth: 3, tension: .3},
                 {label: 'NWS low', data: cards.map(c => c.lo ?? null), borderColor: '#adb5bd', borderDash: [5, 4], borderWidth: 2, tension: .3}];
-    Object.entries(d.models).forEach(([mn, j]) => { const at = (arr, k) => { const i = j.daily.time.indexOf(k); return i < 0 ? null : arr[i]; };
-      ds.push({label: `${mn} high`, data: keys.map(k => at(j.daily.temperature_2m_max, k)), borderColor: MCOL[mn], tension: .3, spanGaps: false});
-      ds.push({label: `${mn} low`, data: keys.map(k => at(j.daily.temperature_2m_min, k)), borderColor: MCOL[mn], borderDash: [4, 4], tension: .3}); });
+    Object.entries(d.models).forEach(([mn, j]) => {
+      ds.push({label: `${mn} high`, data: cards.map(c => c.hi == null ? null : dayHi(j, c.key)), borderColor: MCOL[mn], tension: .3, spanGaps: false});
+      ds.push({label: `${mn} low`, data: cards.map(c => nightLo(j, c.key)), borderColor: MCOL[mn], borderDash: [4, 4], tension: .3}); });
     mChart = new Chart($('uModelChart'), {type: 'line', data: {labels: cards.map(c => `${c.title.slice(0, 3)} ${dl(c.key)}`), datasets: ds},
       options: {maintainAspectRatio: false, plugins: {legend: {position: 'bottom'}}, scales: {y: {title: {display: true, text: '°F'}}}}});
     $('uModelTable').innerHTML = '<tr><th>Day</th><th>NWS</th>' + Object.keys(d.models).map(m => `<th style="color:${MCOL[m]}">${m}</th>`).join('') + '</tr>' +
       cards.map(c => '<tr><td>' + `${c.title} ${dl(c.key)}` + `</td><td>${c.hi ?? '–'}° / ${c.lo ?? '–'}°${c.pop ? ' · 💧' + c.pop + '%' : ''}</td>` +
-        Object.values(d.models).map(j => { const i = j.daily.time.indexOf(c.key); if (i < 0 || j.daily.temperature_2m_max[i] == null) return '<td class="muted">–</td>';
+        Object.values(d.models).map(j => { const i = j.daily.time.indexOf(c.key), hi = c.hi == null ? null : dayHi(j, c.key), lo = nightLo(j, c.key);
+          if (i < 0 || (hi == null && lo == null)) return '<td class="muted">–</td>';
           const q = j.daily.precipitation_sum[i] || 0, sn = j.daily.snowfall_sum[i] || 0;
-          return `<td>${Math.round(j.daily.temperature_2m_max[i])}° / ${Math.round(j.daily.temperature_2m_min[i])}°${q >= 0.01 ? ` · ${q.toFixed(2)}"` : ''}${sn >= 0.1 ? ` · ❄ ${sn.toFixed(1)}"` : ''}</td>`; }).join('') + '</tr>').join('');
+          return `<td>${hi ?? '–'}° / ${lo ?? '–'}°${q >= 0.01 ? ` · ${q.toFixed(2)}"` : ''}${sn >= 0.1 ? ` · ❄ ${sn.toFixed(1)}"` : ''}</td>`; }).join('') + '</tr>').join('');
   }
 
   // ---------- Phase 2: how accurate have the models been here? ----------
@@ -950,6 +959,288 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
         scales: {y: {beginAtZero: true}, x: {title: {display: true, text: 'Forecast made … ahead'}}}}}));
   }
 
+  // ---------- Phase 3: soundings for any city ----------
+  const RAOB = [['KABQ','Albuquerque, NM',35.04,-106.62],['KABR','Aberdeen, SD',45.46,-98.41],['KALB','Albany, NY',42.69,-73.83],['KAMA','Amarillo, TX',35.23,-101.71],
+    ['KAPX','Gaylord, MI',44.91,-84.72],['KBIS','Bismarck, ND',46.77,-100.76],['KBMX','Birmingham, AL',33.17,-86.77],['KBNA','Nashville, TN',36.25,-86.56],
+    ['KBOI','Boise, ID',43.57,-116.21],['KBRO','Brownsville, TX',25.92,-97.42],['KBUF','Buffalo, NY',42.94,-78.72],['KCAR','Caribou, ME',46.87,-68.02],
+    ['KCHH','Chatham, MA',41.67,-69.97],['KCHS','Charleston, SC',32.90,-80.03],['KCRP','Corpus Christi, TX',27.77,-97.50],['KDDC','Dodge City, KS',37.76,-99.97],
+    ['KDNR','Denver, CO',39.77,-104.87],['KDRT','Del Rio, TX',29.37,-100.92],['KDTX','Detroit, MI',42.70,-83.47],['KDVN','Davenport, IA',41.61,-90.58],
+    ['KEPZ','Santa Teresa, NM',31.87,-106.70],['KFFC','Peachtree City, GA',33.36,-84.57],['KFGZ','Flagstaff, AZ',35.23,-111.82],['KFWD','Fort Worth, TX',32.83,-97.30],
+    ['KGGW','Glasgow, MT',48.21,-106.63],['KGJT','Grand Junction, CO',39.12,-108.53],['KGRB','Green Bay, WI',44.48,-88.13],['KGSO','Greensboro, NC',36.10,-79.94],
+    ['KGYX','Gray, ME',43.89,-70.26],['KIAD','Sterling, VA',38.98,-77.49],['KILN','Wilmington, OH',39.42,-83.82],['KILX','Lincoln, IL',40.15,-89.34],
+    ['KINL','International Falls, MN',48.57,-93.38],['KJAN','Jackson, MS',32.32,-90.08],['KJAX','Jacksonville, FL',30.48,-81.70],['KKEY','Key West, FL',24.55,-81.79],
+    ['KLBF','North Platte, NE',41.13,-100.68],['KLCH','Lake Charles, LA',30.12,-93.22],['KLIX','Slidell, LA',30.34,-89.83],['KLKN','Elko, NV',40.86,-115.74],
+    ['KLZK','Little Rock, AR',34.83,-92.26],['KMAF','Midland, TX',31.95,-102.19],['KMFL','Miami, FL',25.75,-80.38],['KMFR','Medford, OR',42.37,-122.88],
+    ['KMHX','Newport, NC',34.78,-76.88],['KMPX','Chanhassen, MN',44.85,-93.57],['KNKX','San Diego, CA',32.85,-117.12],['KOAK','Oakland, CA',37.73,-122.22],
+    ['KOAX','Omaha, NE',41.32,-96.37],['KOKX','Upton, NY',40.87,-72.86],['KOTX','Spokane, WA',47.68,-117.63],['KOUN','Norman, OK',35.18,-97.44],
+    ['KPIT','Pittsburgh, PA',40.53,-80.22],['KREV','Reno, NV',39.57,-119.80],['KRIW','Riverton, WY',43.06,-108.48],['KRNK','Blacksburg, VA',37.20,-80.41],
+    ['KSGF','Springfield, MO',37.23,-93.40],['KSHV','Shreveport, LA',32.45,-93.84],['KSLC','Salt Lake City, UT',40.77,-111.96],['KSLE','Salem, OR',44.92,-123.02],
+    ['KTBW','Tampa Bay, FL',27.70,-82.40],['KTFX','Great Falls, MT',47.46,-111.38],['KTLH','Tallahassee, FL',30.45,-84.30],['KTOP','Topeka, KS',39.07,-95.63],
+    ['KTUS','Tucson, AZ',32.23,-110.96],['KUIL','Quillayute, WA',47.94,-124.55],['KUNR','Rapid City, SD',44.07,-103.21],['KVEF','Las Vegas, NV',36.05,-115.18],
+    ['KWAL','Wallops Island, VA',37.93,-75.47],['KXMR','Cape Canaveral, FL',28.48,-80.55],['PANC','Anchorage, AK',61.16,-150.00],['PAFA','Fairbanks, AK',64.82,-147.88],
+    ['PABR','Utqiagvik, AK',71.29,-156.78],['PAOM','Nome, AK',64.50,-165.43],['PABE','Bethel, AK',60.78,-161.84],['PAMC','McGrath, AK',62.96,-155.61],
+    ['PAKN','King Salmon, AK',58.68,-156.65],['PACD','Cold Bay, AK',55.20,-162.72],['PAYA','Yakutat, AK',59.51,-139.67],['PANT','Annette Island, AK',55.04,-131.57],
+    ['PASN','St. Paul Island, AK',57.15,-170.22],['PAOT','Kotzebue, AK',66.87,-162.63],['PADQ','Kodiak, AK',57.75,-152.49],['PHLI','Lihue, HI',21.98,-159.34],
+    ['PHTO','Hilo, HI',19.72,-155.05],['TJSJ','San Juan, PR',18.43,-66.00]];
+  const miles = (a, b, c, d) => { const r = Math.PI / 180, x = (d - b) * r * Math.cos((a + c) / 2 * r), y = (c - a) * r; return 3959 * Math.hypot(x, y); };
+  const nearestRaob = (lat, lon) => RAOB.map(s => ({id: s[0], name: s[1], lat: s[2], lon: s[3], mi: miles(lat, lon, s[2], s[3])})).sort((a, b) => a.mi - b.mi);
+
+  // ---- thermodynamics (same formulas as the Python side) ----
+  const Rd = 287.04, Cp = 1005.7, Lv = 2.501e6, EPS = 0.622, G = 9.80665;
+  const es = t => 6.112 * Math.exp(17.67 * t / (t + 243.5));                 // hPa, t in C
+  const wmix = (p, td) => EPS * es(td) / (p - es(td));                      // kg/kg
+  const tdFromRh = (t, rh) => { const g = Math.log(Math.max(rh, 1) / 100) + 17.67 * t / (t + 243.5); return 243.5 * g / (17.67 - g); };
+  const wetBulb = (p, t, td) => { const e = es(td); let tw = (t + td) / 2;
+    for (let k = 0; k < 12; k++) { const gm = 0.00066 * (1 + 0.00115 * tw) * p, f = es(tw) - gm * (t - tw) - e, d = es(tw) * 17.67 * 243.5 / Math.pow(tw + 243.5, 2); tw -= f / (d + gm); }
+    return Math.min(tw, t); };
+  const lcl = (p, t, td) => { const T = t + 273.15, D = td + 273.15, Tl = 1 / (1 / (D - 56) + Math.log(T / D) / 800) + 56; return {p: p * Math.pow(Tl / T, 1 / 0.2857), t: Tl - 273.15}; };
+  const moistLapse = (p, tC) => { const T = tC + 273.15, w = wmix(p, tC);         // dT/dp (K/hPa) along a saturated (pseudo) adiabat
+    return (Rd * T + Lv * w) / (p * (Cp + Lv * Lv * w * EPS / (Rd * T * T))); };
+  function parcelPath(ps, p0, t0, td0) {      // parcel temperature (C) at each pressure in ps (descending)
+    const L = lcl(p0, t0, td0), out = []; let p = L.p, t = L.t;
+    for (const q of ps) {
+      if (q >= L.p) { out.push((t0 + 273.15) * Math.pow(q / p0, 0.2857) - 273.15); continue; }
+      while (p > q + 1e-6) { const dp = Math.min(5, p - q), k1 = moistLapse(p, t), k2 = moistLapse(p - dp, t - k1 * dp); t -= 0.5 * (k1 + k2) * dp; p -= dp; }
+      out.push(t);
+    }
+    return {path: out, lcl: L};
+  }
+  function capeCin(ps, te, tp) {            // integrate Rd*(Tp-Te) dln p; CAPE above LFC, CIN below it
+    let cape = 0, cin = 0, lfc = -1;
+    for (let i = 1; i < ps.length; i++) { if (tp[i] > te[i]) { lfc = i; break; } }
+    if (lfc < 0) return {cape: 0, cin: 0};
+    for (let i = 1; i < ps.length; i++) {
+      const b = Rd * 0.5 * ((tp[i] - te[i]) + (tp[i - 1] - te[i - 1])) * Math.log(ps[i - 1] / ps[i]);
+      if (i <= lfc) { if (b < 0) cin += b; } else if (b > 0) cape += b; else if (ps[i] < 500 && cape > 0 && tp[i] < te[i]) { /* above EL: stop adding */ }
+    }
+    return {cape: Math.round(cape), cin: Math.round(cin)};
+  }
+  const interpH = (h, v, x) => { if (x < h[0] || x > h[h.length - 1]) return null; for (let i = 1; i < h.length; i++) if (h[i] >= x) { const f = (x - h[i - 1]) / ((h[i] - h[i - 1]) || 1); return v[i - 1] + f * (v[i] - v[i - 1]); } return null; };
+  const interpLogP = (ps, v, x) => { for (let i = 1; i < ps.length; i++) if (ps[i] <= x && ps[i - 1] >= x) { const f = Math.log(ps[i - 1] / x) / Math.log(ps[i - 1] / ps[i]); return v[i - 1] + f * (v[i] - v[i - 1]); } return null; };
+
+  function analyze(prof) {   // prof: [{p, z, t, td, wd, ws(kt)}] surface first, pressure decreasing
+    const P = prof.filter(r => r.t != null && r.td != null && r.p != null && r.z != null);
+    if (P.length < 5) return {};
+    const ps = P.map(r => r.p), te = P.map(r => r.t), td = P.map(r => r.td), z0 = P[0].z, h = P.map(r => r.z - z0), o = {};
+    const sb = parcelPath(ps, ps[0], te[0], td[0]); Object.assign(o, (c => ({sbcape: c.cape, sbcin: c.cin}))(capeCin(ps, te, sb.path)));
+    o.sb_lcl_m = Math.round(interpLogP(ps, h, sb.lcl.p) ?? 0);
+    // 100 mb mixed layer
+    const ml = P.filter(r => r.p >= ps[0] - 100); if (ml.length) {
+      const th = ml.reduce((a, r) => a + (r.t + 273.15) * Math.pow(1000 / r.p, 0.2857), 0) / ml.length, w = ml.reduce((a, r) => a + wmix(r.p, r.td), 0) / ml.length;
+      const t0 = th * Math.pow(ps[0] / 1000, 0.2857) - 273.15, e = w * ps[0] / (EPS + w), d0 = 243.5 * Math.log(e / 6.112) / (17.67 - Math.log(e / 6.112));
+      const mp = parcelPath(ps, ps[0], t0, Math.min(d0, t0)), c = capeCin(ps, te, mp.path); o.mlcape = c.cape; o.mlcin = c.cin; o.ml_lcl_m = Math.round(interpLogP(ps, h, mp.lcl.p) ?? 0); }
+    // most unstable (lowest 300 mb)
+    o.mucape = 0; P.forEach((r, i) => { if (r.p < ps[0] - 300) return; const sub = ps.slice(i), pp = parcelPath(sub, r.p, r.t, r.td), c = capeCin(sub, te.slice(i), pp.path); if (c.cape > o.mucape) o.mucape = c.cape; });
+    // lapse rates
+    const t7 = interpLogP(ps, te, 700), t5 = interpLogP(ps, te, 500), z7 = interpLogP(ps, h, 700), z5 = interpLogP(ps, h, 500);
+    if (t7 != null && t5 != null) o.lr_700_500 = +((t7 - t5) / ((z5 - z7) / 1000)).toFixed(1);
+    const t3 = interpH(h, te, 3000); if (t3 != null) o.lr_0_3km = +((te[0] - t3) / 3).toFixed(1);
+    // precipitable water (inches)
+    let pw = 0; for (let i = 1; i < P.length; i++) pw += 0.5 * (wmix(ps[i], td[i]) + wmix(ps[i - 1], td[i - 1])) * (ps[i - 1] - ps[i]) * 100 / G; o.pw_in = +(pw / 25.4).toFixed(2);
+    // freezing level, wet bulb, winter (Bourgouin on wet-bulb)
+    const tw = P.map(r => wetBulb(r.p, r.t, r.td));
+    o.frz_ft = te[0] <= 0 ? 0 : (() => { for (let i = 1; i < te.length; i++) if (te[i - 1] > 0 && te[i] <= 0) return Math.round((h[i - 1] + te[i - 1] / (te[i - 1] - te[i]) * (h[i] - h[i - 1])) * 3.281); return null; })();
+    o.wbz_ft = tw[0] <= 0 ? 0 : (() => { for (let i = 1; i < tw.length; i++) if (tw[i - 1] > 0 && tw[i] <= 0) return Math.round((h[i - 1] + tw[i - 1] / (tw[i - 1] - tw[i]) * (h[i] - h[i - 1])) * 3.281); return null; })();
+    const low = P.map((r, i) => i).filter(i => ps[i] >= 450), segs = []; let warm = tw[0] > 0, area = 0, bot = 0;
+    for (let k = 1; k < low.length; k++) { const i = low[k], j = low[k - 1], thj = (tw[j] + 273.15) * Math.pow(1000 / ps[j], 0.2857), thi = (tw[i] + 273.15) * Math.pow(1000 / ps[i], 0.2857);
+      if ((tw[i] > 0) === warm || tw[i] === tw[j]) { area += Cp * 0.5 * (tw[j] + tw[i]) * Math.log(thi / thj); continue; }
+      const f = tw[j] / (tw[j] - tw[i]), lx = Math.log(thj) + f * (Math.log(thi) - Math.log(thj)), hx = h[j] + f * (h[i] - h[j]);
+      area += Cp * 0.5 * tw[j] * (lx - Math.log(thj)); segs.push({warm, area: Math.abs(area), bottom: bot, top: hx}); warm = tw[i] > 0; area = Cp * 0.5 * tw[i] * (Math.log(thi) - lx); bot = hx; }
+    segs.push({warm, area: Math.abs(area), bottom: bot, top: 1e9});
+    const sfcWarm = segs[0].warm ? segs[0].area : 0, aloft = segs.filter(s => s.warm && s.bottom > 0);
+    const big = aloft.sort((a, b) => b.area - a.area)[0], wa = big ? big.area : 0, rf = big ? segs.filter(s => !s.warm && s.top <= big.bottom + 1).reduce((a, s) => a + s.area, 0) : 0;
+    o.warm_aloft = Math.round(wa); o.refreeze = Math.round(rf); o.sfc_warm = Math.round(sfcWarm);
+    o.ptype = wa < 2 ? (tw[0] > 0 && sfcWarm > 13.2 ? 'rain' : tw[0] > 0 && sfcWarm > 5.6 ? 'rain/snow' : 'snow') : tw[0] > 0 ? (rf > 66 + 0.66 * wa ? 'rain/sleet' : 'rain')
+      : wa < 5.6 ? 'snow/sleet' : rf > 66 + 0.66 * wa ? 'sleet' : rf < 46 + 0.66 * wa ? 'freezing rain' : 'freezing rain/sleet';
+    const twmax = Math.max(...low.map(i => tw[i])) + 273.15; o.kuchera = +Math.min(30, Math.max(0, twmax > 271.16 ? 12 + 2 * (271.16 - twmax) : 12 + (271.16 - twmax))).toFixed(1);
+    o.moist = P.some(r => r.p >= 450 && r.t - r.td <= 2) ? 1 : 0;
+    const cross = tc => { for (let i = 1; i < te.length; i++) if (te[i - 1] > tc && te[i] <= tc) return h[i - 1] + (te[i - 1] - tc) / (te[i - 1] - te[i]) * (h[i] - h[i - 1]); return te[0] <= tc ? 0 : null; };
+    const hb = cross(-12), ht = cross(-18); if (hb != null && ht != null) o.dgz_m = Math.round(ht - hb);
+    // winds: shear, Bunkers right mover, storm-relative helicity
+    const W = P.filter(r => r.wd != null && r.ws != null), hw = W.map(r => r.z - z0), u = W.map(r => -r.ws * Math.sin(r.wd * Math.PI / 180) * 0.514444), v = W.map(r => -r.ws * Math.cos(r.wd * Math.PI / 180) * 0.514444);
+    if (W.length >= 4 && hw[hw.length - 1] >= 6000) {
+      const U = x => interpH(hw, u, x), V = x => interpH(hw, v, x), sh = d => Math.hypot(U(d) - u[0], V(d) - v[0]) * 1.94384;
+      o.shear_0_1 = Math.round(sh(1000)); o.shear_0_6 = Math.round(sh(6000));
+      const avg = (a, b, f) => { let s = 0, n = 0; for (let x = a; x <= b; x += 250) { s += f(x); n++; } return s / n; };
+      const mu = avg(0, 6000, U), mv = avg(0, 6000, V), su = avg(5500, 6000, U) - avg(0, 500, U), sv = avg(5500, 6000, V) - avg(0, 500, V), sm = Math.hypot(su, sv) || 1;
+      const ru = mu + 7.5 * sv / sm, rv = mv - 7.5 * su / sm;
+      o.rm = {u: ru * 1.94384, v: rv * 1.94384, dir: Math.round((Math.atan2(-ru, -rv) * 180 / Math.PI + 360) % 360), kt: Math.round(Math.hypot(ru, rv) * 1.94384)};
+      const srh = d => { let s = 0; for (let x = 0; x < d; x += 250) { const a1 = U(x) - ru, b1 = V(x) - rv, a2 = U(x + 250) - ru, b2 = V(x + 250) - rv; s += a2 * b1 - a1 * b2; } return Math.round(s); };
+      o.srh_0_1 = srh(1000); o.srh_0_3 = srh(3000);
+      const s6 = o.shear_0_6 / 1.94384, lclT = o.sb_lcl_m < 1000 ? 1 : o.sb_lcl_m > 2000 ? 0 : (2000 - o.sb_lcl_m) / 1000;
+      o.stp = +((o.sbcape / 1500) * lclT * (o.srh_0_1 / 150) * (s6 < 12.5 ? 0 : s6 > 30 ? 1.5 : s6 / 20)).toFixed(1);
+      o.scp = +((o.mucape / 1000) * (o.srh_0_3 / 50) * (s6 < 10 ? 0 : s6 > 20 ? 1 : s6 / 20)).toFixed(1);
+      if (o.stp < 0) o.stp = 0; if (o.scp < 0) o.scp = 0;
+    }
+    const at = pp => ({t: interpLogP(ps, te, pp), td: interpLogP(ps, td, pp), z: interpLogP(ps, P.map(r => r.z), pp)});
+    o.l850 = at(850); o.l700 = at(700); o.l500 = at(500);
+    const w250 = W.find(r => Math.abs(r.p - 250) < 1); o.wind250 = w250 ? w250.ws : null;
+    o.tw = tw; o.parcel = sb.path;
+    return o;
+  }
+
+  // ---- data: balloon (IEM) and model profiles (Open-Meteo) ----
+  const LEVELS = [1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
+  async function balloon(site) {
+    const now = Date.now(); let t = new Date(Math.floor((now - 100 * 60e3) / 43200e3) * 43200e3);
+    for (let k = 0; k < 4; k++, t = new Date(t - 43200e3)) {
+      try { const r = await fetch(`https://mesonet.agron.iastate.edu/json/raob.py?station=${site.id}&ts=${t.toISOString().slice(0, 19)}Z`);
+        if (!r.ok) continue; const j = await r.json(), pr = ((j.profiles || [])[0] || {}).profile || [];
+        const prof = pr.filter(q => q.pres != null && q.hght != null).map(q => ({p: q.pres, z: q.hght, t: q.tmpc, td: q.dwpc, wd: q.drct, ws: q.sknt}))
+          .sort((a, b) => b.p - a.p).filter((q, i, a) => i === 0 || q.p < a[i - 1].p);
+        const first = prof.findIndex(q => q.t != null); if (first < 0 || prof.length < 10) continue;
+        return {valid: t.toISOString(), prof: prof.slice(first)}; } catch (e) { }
+    }
+    return null;
+  }
+  async function modelProfiles(lat, lon, pastDays) {
+    const known = LS('tw_model_ids') || {}, out = {};
+    const vars = ['temperature_2m', 'dew_point_2m', 'surface_pressure', 'wind_speed_10m', 'wind_direction_10m'];
+    LEVELS.forEach(L => ['temperature', 'relative_humidity', 'geopotential_height', 'wind_speed', 'wind_direction'].forEach(v => vars.push(`${v}_${L}hPa`)));
+    await Promise.all(Object.entries(MODEL_TRY).map(async ([mn, ids]) => {
+      for (const id of (known[mn] ? [known[mn]] : ids)) {
+        try { const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&hourly=${vars.join(',')}` +
+            `&wind_speed_unit=kn&timezone=GMT&past_days=${pastDays}&forecast_days=3`);
+          if (!r.ok) continue; const j = await r.json(); if (!j.hourly) continue; out[mn] = j; return; } catch (e) { }
+      }
+    }));
+    return out;
+  }
+  function profileAt(j, iso) {          // model profile at the hour nearest iso
+    const H = j.hourly, want = Date.parse(iso); let i = -1, best = 1e15;
+    H.time.forEach((t, k) => { const d = Math.abs(Date.parse(t + 'Z') - want); if (d < best) { best = d; i = k; } });
+    if (i < 0 || best > 2 * 3600e3 || H.temperature_2m[i] == null) return null;
+    const ps = H.surface_pressure[i], z0 = j.elevation || 0;
+    const prof = [{p: ps, z: z0, t: H.temperature_2m[i], td: H.dew_point_2m[i], wd: H.wind_direction_10m[i], ws: H.wind_speed_10m[i]}];
+    LEVELS.forEach(L => { const t = H[`temperature_${L}hPa`][i], rh = H[`relative_humidity_${L}hPa`][i], z = H[`geopotential_height_${L}hPa`][i];
+      if (L >= ps - 2 || t == null || z == null || z <= z0) return;
+      prof.push({p: L, z, t, td: rh == null ? null : Math.min(t, tdFromRh(t, rh)), wd: H[`wind_direction_${L}hPa`][i], ws: H[`wind_speed_${L}hPa`][i]}); });
+    return {valid: new Date(Date.parse(H.time[i] + 'Z')).toISOString(), prof};
+  }
+  async function loadSoundings(p, force) {
+    const ck = 'tw_snd_' + p.id, c = LS(ck);
+    if (!force && c && Date.now() - c.t < 30 * 60e3) return c.d;
+    const sites = nearestRaob(p.lat, p.lon);
+    let site = sites[0], b = await balloon(site);
+    if (!b) { site = sites[1]; b = await balloon(site); }
+    const [here, atSite] = await Promise.all([modelProfiles(p.lat, p.lon, 0), b ? modelProfiles(site.lat, site.lon, 2) : Promise.resolve({})]);
+    // keep only what we draw: profiles at a few times (keeps the saved copy small)
+    const steps = [0, 3, 6, 9, 12, 18, 24, 30, 36, 42, 48], now = Math.floor(Date.now() / 3600e3) * 3600e3, models = {}, verify = {};
+    for (const [mn, j] of Object.entries(here)) models[mn] = steps.map(s => profileAt(j, new Date(now + s * 3600e3).toISOString())).filter(Boolean);
+    if (b) for (const [mn, j] of Object.entries(atSite)) { const pr = profileAt(j, b.valid); if (pr) verify[mn] = pr; }
+    const d = {site, balloon: b, models, verify};
+    LS(ck, {t: Date.now(), d}); return d;
+  }
+
+  // ---- drawing: skew-T + hodograph on canvas ----
+  function drawSkewT(cv, layers) {     // layers: [{prof, color, width, dash, label, tw, parcel}]
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth || 600, H = W * 1.05;
+    cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + 'px'; const g = cv.getContext('2d'); g.scale(dpr, dpr);
+    const L = 44, R = 70, T = 10, B = 28, pw = W - L - R, ph = H - T - B, PMAX = 1050, PMIN = 100, TMIN = -40, TMAX = 50;
+    const Y = p => T + ph * Math.log(p / PMIN) / Math.log(PMAX / PMIN), X = (t, p) => L + (t - TMIN) / (TMAX - TMIN) * pw + (ph - (Y(p) - T)) * 0.9;
+    g.fillStyle = '#0f1720'; g.fillRect(0, 0, W, H); g.save(); g.beginPath(); g.rect(L, T, pw, ph); g.clip();
+    const line = (pts, col, w, dash) => { g.strokeStyle = col; g.lineWidth = w; g.setLineDash(dash || []); g.beginPath(); pts.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); g.setLineDash([]); };
+    const pr = []; for (let p = PMAX; p >= PMIN; p -= 10) pr.push(p);
+    for (let t = -120; t <= 50; t += 10) line(pr.map(p => [X(t, p), Y(p)]), t === 0 ? 'rgba(77,171,247,.7)' : 'rgba(142,160,180,.18)', t === 0 ? 1.4 : 1);
+    for (let th = 250; th <= 460; th += 10) line(pr.map(p => [X(th * Math.pow(p / 1000, 0.2857) - 273.15, p), Y(p)]), 'rgba(255,179,71,.13)', 1);
+    for (let t0 = -10; t0 <= 35; t0 += 5) { let t = t0; const pts = []; for (let p = 1000; p >= 200; p -= 10) { pts.push([X(t, p), Y(p)]); t -= moistLapse(p, t) * 10; } line(pts, 'rgba(81,207,102,.13)', 1, [4, 4]); }
+    layers.forEach(Lr => { const P = Lr.prof.filter(r => r.t != null);
+      if (Lr.parcel) line(P.map((r, k) => [X(Lr.parcel[k], r.p), Y(r.p)]).filter(q => !isNaN(q[0])), 'rgba(230,237,243,.55)', 1.2, [5, 4]);
+      if (Lr.tw) line(P.map((r, k) => [X(Lr.tw[k], r.p), Y(r.p)]), '#4dabf7', 1.2);
+      line(P.filter(r => r.td != null).map(r => [X(r.td, r.p), Y(r.p)]), Lr.tdColor || '#51cf66', Lr.width, Lr.dash);
+      line(P.map(r => [X(r.t, r.p), Y(r.p)]), Lr.color, Lr.width, Lr.dash); });
+    g.restore();
+    g.fillStyle = '#8ea0b4'; g.font = '11px system-ui'; g.textAlign = 'right';
+    [1000, 850, 700, 500, 300, 200, 100].forEach(p => { g.fillText(p, L - 5, Y(p) + 4); g.strokeStyle = 'rgba(142,160,180,.25)'; g.beginPath(); g.moveTo(L, Y(p)); g.lineTo(L + pw, Y(p)); g.stroke(); });
+    g.textAlign = 'center'; for (let t = -40; t <= 50; t += 10) g.fillText(t + '°', X(t, PMAX), T + ph + 16);
+    g.strokeStyle = '#263445'; g.strokeRect(L, T, pw, ph);
+    // wind barbs (first layer with wind)
+    const wl = layers.find(l => l.prof.some(r => r.ws != null)); if (wl) { let last = 1e9;
+      wl.prof.filter(r => r.ws != null && r.wd != null && r.p >= PMIN).forEach(r => { if (last - Y(r.p) < 24) return; last = Y(r.p); barb(g, L + pw + 32, Y(r.p), r.wd, r.ws, wl.color); }); }
+  }
+  function barb(g, x, y, dir, kt, col) {
+    const a = dir * Math.PI / 180, len = 26, ux = Math.sin(a), uy = -Math.cos(a);
+    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1.4; g.beginPath(); g.moveTo(x, y); g.lineTo(x + ux * len, y + uy * len); g.stroke();
+    if (kt < 2.5) { g.beginPath(); g.arc(x, y, 3, 0, 7); g.stroke(); return; }
+    let k = Math.round(kt / 5) * 5, pos = len; const px = -uy, py = ux;
+    const at = s => [x + ux * s, y + uy * s];
+    while (k >= 50) { const [x1, y1] = at(pos), [x2, y2] = at(pos - 7); g.beginPath(); g.moveTo(x1, y1); g.lineTo(x1 + px * 10, y1 + py * 10); g.lineTo(x2, y2); g.fill(); pos -= 8; k -= 50; }
+    while (k >= 10) { const [x1, y1] = at(pos); g.beginPath(); g.moveTo(x1, y1); g.lineTo(x1 + px * 11 + ux * 3, y1 + py * 11 + uy * 3); g.stroke(); pos -= 4; k -= 10; }
+    if (k >= 5) { const [x1, y1] = at(pos === len ? pos - 4 : pos); g.beginPath(); g.moveTo(x1, y1); g.lineTo(x1 + px * 6 + ux * 1.5, y1 + py * 6 + uy * 1.5); g.stroke(); }
+  }
+  function drawHodo(cv, prof, rm, col) {
+    const dpr = window.devicePixelRatio || 1, S = cv.clientWidth || 260; cv.width = S * dpr; cv.height = S * dpr; cv.style.height = S + 'px';
+    const g = cv.getContext('2d'); g.scale(dpr, dpr); g.fillStyle = '#0f1720'; g.fillRect(0, 0, S, S);
+    const z0 = prof[0].z, W = prof.filter(r => r.ws != null && r.wd != null && r.z - z0 <= 10000).map(r => ({h: r.z - z0, u: -r.ws * Math.sin(r.wd * Math.PI / 180), v: -r.ws * Math.cos(r.wd * Math.PI / 180)}));
+    const mx = Math.max(40, ...W.map(q => Math.hypot(q.u, q.v))) * 1.1, c = S / 2, sc = (S / 2 - 6) / mx;
+    g.strokeStyle = 'rgba(142,160,180,.25)'; g.fillStyle = '#8ea0b4'; g.font = '10px system-ui';
+    for (let r = 20; r < mx; r += 20) { g.beginPath(); g.arc(c, c, r * sc, 0, 7); g.stroke(); g.fillText(r, c + r * sc + 2, c - 2); }
+    g.beginPath(); g.moveTo(0, c); g.lineTo(S, c); g.moveTo(c, 0); g.lineTo(c, S); g.stroke();
+    const cols = [[0, 1000, '#ff6b6b'], [1000, 3000, '#51cf66'], [3000, 6000, '#ffd43b'], [6000, 10001, '#4dabf7']];
+    cols.forEach(([a, b, co]) => { const seg = W.filter(q => q.h >= a - 300 && q.h <= b + 300); if (seg.length < 2) return; g.strokeStyle = co; g.lineWidth = 2.4; g.beginPath();
+      seg.forEach((q, k) => { const x = c + q.u * sc, y = c - q.v * sc; k ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); });
+    if (rm) { g.strokeStyle = col || '#e6edf3'; g.lineWidth = 2; g.beginPath(); g.arc(c + rm.u * sc, c - rm.v * sc, 5, 0, 7); g.stroke(); }
+  }
+
+  // ---- render the soundings section ----
+  function renderSoundings(p, s, tz) {
+    const box = $('uSnd'); if (!box) return;
+    const lt = iso => new Date(iso).toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric'});
+    const srcs = []; if (s.balloon) srcs.push({k: 'balloon', label: `Balloon ${s.site.id.replace(/^K/, '')}`});
+    Object.keys(s.models).forEach(m => { if (s.models[m].length) srcs.push({k: m, label: m}); });
+    if (!srcs.length) { box.innerHTML = '<div class="muted">No sounding data available right now.</div>'; return; }
+    let src = srcs[0].k, step = 0;
+    box.innerHTML = `<div class="muted" style="margin-bottom:8px">Nearest weather balloon: <b>${s.site.name}</b> (${s.site.id}), ${Math.round(s.site.mi)} mi away${s.balloon ? `, launched for ${lt(s.balloon.valid)}` : ', no recent launch found'}.
+        Model soundings are for ${p.name} itself.</div>
+      <div class="simbar"><span class="muted">Sounding</span> <span id="sSrc"></span> <select id="sTime"></select></div>
+      <div class="simwrap" style="grid-template-columns:minmax(0,600px) minmax(260px,1fr)">
+        <div><canvas id="sSkew" style="width:100%;border-radius:10px;border:1px solid var(--line)"></canvas>
+          <div class="muted" style="font-size:12px;margin-top:4px">Red = temperature · green = dew point · blue = wet bulb · dashed white = surface parcel · barbs = wind (kt)</div></div>
+        <div class="simside"><canvas id="sHodo" style="width:100%;max-width:300px;border-radius:10px;border:1px solid var(--line)"></canvas>
+          <div class="muted" style="font-size:12px">Hodograph (kt): red 0–1 km, green 1–3, yellow 3–6, blue 6–10 · circle = Bunkers right mover</div>
+          <div style="overflow-x:auto"><table id="sParams"></table></div></div></div>
+      <h2 style="margin-top:20px">Models vs. the ${s.site.id} balloon${s.balloon ? ` (${lt(s.balloon.valid)})` : ''}</h2><div style="overflow-x:auto"><table id="sVerify"></table></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">Each model's most recent run at the balloon site, for the launch time. Positive = model too warm / too moist / too high.</div>`;
+    const sel = $('sTime');
+    const draw = () => {
+      $('sSrc').innerHTML = srcs.map(x => `<button class="btn${x.k === src ? ' on' : ''}" data-k="${x.k}" style="${MCOL[x.k] ? 'border-color:' + MCOL[x.k] : ''}">${x.label}</button>`).join('');
+      $('sSrc').querySelectorAll('.btn').forEach(b => b.onclick = () => { src = b.dataset.k; step = 0; draw(); });
+      let prof, color, valid;
+      if (src === 'balloon') { prof = s.balloon.prof; color = '#ff6b6b'; valid = s.balloon.valid; sel.style.display = 'none'; }
+      else { const list = s.models[src]; sel.style.display = ''; sel.innerHTML = list.map((x, i) => `<option value="${i}"${i === step ? ' selected' : ''}>${i === 0 ? 'Now' : lt(x.valid)}</option>`).join('');
+        sel.onchange = () => { step = +sel.value; draw(); }; prof = list[Math.min(step, list.length - 1)].prof; color = '#ff6b6b'; valid = list[Math.min(step, list.length - 1)].valid; }
+      const a = analyze(prof);
+      drawSkewT($('sSkew'), [{prof, color, width: 2.4, tw: a.tw, parcel: a.parcel}]);
+      drawHodo($('sHodo'), prof, a.rm, '#e6edf3');
+      const f = (v, d = 0) => v == null || isNaN(v) ? '–' : (+v).toFixed(d), sevCell = (v, lo, hi) => v == null ? '' : v >= hi ? ' style="background:#5c1f24"' : v >= lo ? ' style="background:#4a3f12"' : '';
+      const ptc = a.ptype === 'snow' ? '#74c0fc' : (a.ptype || '').includes('freezing') ? '#ff6b9e' : (a.ptype || '').includes('sleet') ? '#e599f7' : a.ptype === 'rain' ? '#51cf66' : '#ffd43b';
+      $('sParams').innerHTML = `<tr><th colspan="2" style="text-align:left">${src === 'balloon' ? 'Balloon ' + s.site.id : src} · ${lt(valid)}</th></tr>` + [
+        ['SBCAPE / CIN', `${f(a.sbcape)} / ${f(a.sbcin)}`, sevCell(a.sbcape, 500, 2000)], ['MLCAPE / CIN', `${f(a.mlcape)} / ${f(a.mlcin)}`, sevCell(a.mlcape, 250, 1000)],
+        ['MUCAPE', f(a.mucape), sevCell(a.mucape, 500, 2000)], ['SB / ML LCL (m)', `${f(a.sb_lcl_m)} / ${f(a.ml_lcl_m)}`, ''],
+        ['700–500 lapse rate', `${f(a.lr_700_500, 1)} °C/km`, sevCell(a.lr_700_500, 7, 8)], ['0–3 km lapse rate', `${f(a.lr_0_3km, 1)} °C/km`, ''],
+        ['0–1 / 0–6 km shear', `${f(a.shear_0_1)} / ${f(a.shear_0_6)} kt`, sevCell(a.shear_0_6, 35, 50)], ['0–1 / 0–3 km SRH', `${f(a.srh_0_1)} / ${f(a.srh_0_3)} m²/s²`, sevCell(a.srh_0_1, 100, 200)],
+        ['Bunkers right mover', a.rm ? `${a.rm.dir}° @ ${a.rm.kt} kt` : '–', ''], ['STP (fixed)', f(a.stp, 1), sevCell(a.stp, 0.5, 1)], ['SCP', f(a.scp, 1), sevCell(a.scp, 1, 4)],
+        ['Precipitable water', `${f(a.pw_in, 2)}"`, ''], ['Freezing level', a.frz_ft == null ? '–' : `${f(a.frz_ft)} ft`, ''],
+        ['Precip type if it falls*', `<b style="color:${ptc}">${a.ptype || '–'}</b>${a.moist ? '' : ' <span class="muted">(no saturated layer)</span>'}`, ''],
+        ['Warm aloft / refreeze', `${f(a.warm_aloft)} / ${f(a.refreeze)} J/kg`, ''], ['Wet-bulb zero', a.wbz_ft == null ? '–' : `${f(a.wbz_ft)} ft`, ''],
+        ['DGZ depth', a.dgz_m == null ? '–' : `${f(a.dgz_m)} m`, ''], ['Kuchera snow ratio', f(a.kuchera, 1), '']
+      ].map(([k, v, st]) => `<tr><td style="text-align:left">${k}</td><td${st}>${v}</td></tr>`).join('') +
+        '<tr><td colspan="2" class="muted" style="font-size:11px;text-align:left">* Bourgouin method on the wet-bulb profile. Yellow / red = notable / significant.</td></tr>';
+    };
+    draw();
+    // verification table
+    if (s.balloon && Object.keys(s.verify).length) {
+      const ob = analyze(s.balloon.prof), rows = [['850 mb temp (°C)', x => x.l850.t, 1], ['850 mb dew pt (°C)', x => x.l850.td, 1], ['700 mb temp (°C)', x => x.l700.t, 1],
+        ['500 mb temp (°C)', x => x.l500.t, 1], ['500 mb height (m)', x => x.l500.z, 0], ['Precipitable water (in)', x => x.pw_in, 2], ['MUCAPE (J/kg)', x => x.mucape, 0],
+        ['0–6 km shear (kt)', x => x.shear_0_6, 0]];
+      const ms = Object.keys(s.verify), an = Object.fromEntries(ms.map(m => [m, analyze(s.verify[m].prof)]));
+      $('sVerify').innerHTML = `<tr><th>Level</th><th>Balloon</th>${ms.map(m => `<th style="color:${MCOL[m]}">${m}</th>`).join('')}</tr>` + rows.map(([n, fn, d]) => {
+        const o = fn(ob); return `<tr><td style="text-align:left">${n}</td><td>${o == null ? '–' : o.toFixed(d)}</td>` + ms.map(m => { const v = fn(an[m]);
+          if (v == null || o == null) return '<td>–</td>'; const e = v - o, big = Math.abs(e) >= (d === 0 && n.includes('height') ? 20 : d === 0 ? 300 : d === 2 ? 0.15 : 2);
+          return `<td>${v.toFixed(d)} <span class="${e > 0 ? 'pos' : 'neg'}" style="font-size:11px${big ? ';font-weight:700' : ''}">(${e > 0 ? '+' : ''}${e.toFixed(d)})</span></td>`; }).join('') + '</tr>'; }).join('');
+    } else $('sVerify').innerHTML = '<tr><td class="muted">No balloon comparison available right now.</td></tr>';
+  }
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   async function show(p, force) {
@@ -958,7 +1249,9 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
     try { const d = await loadPlace(p, force); render(p, d);
       if (d.now) loadAccuracy(p, d.now.station, force).then(a => renderAccuracy(p, a, d.tz))
-        .catch(e => { const b = $('uAcc'); if (b) b.innerHTML = `<div class="muted">Couldn't load the accuracy check (${e.message}).</div>`; }); }
+        .catch(e => { const b = $('uAcc'); if (b) b.innerHTML = `<div class="muted">Couldn't load the accuracy check (${e.message}).</div>`; });
+      loadSoundings(p, force).then(x => renderSoundings(p, x, d.tz))
+        .catch(e => { const b = $('uSnd'); if (b) b.innerHTML = `<div class="muted">Couldn't load soundings (${e.message}).</div>`; }); }
     catch (e) { area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
       $('uRetry').onclick = ev => { ev.preventDefault(); show(p, true); }; }
   }
