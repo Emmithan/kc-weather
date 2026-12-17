@@ -382,7 +382,36 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 #menuList a:hover{background:#263445}
 @media(max-width:700px){#menuBtn{top:10px;right:10px;width:42px;height:42px}header{padding-right:64px}}
 @media(max-width:700px){[data-cf]{grid-template-columns:1fr !important;gap:6px !important}}
+#twLoad{position:fixed;inset:0;z-index:3000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
+  background:rgba(11,17,24,.9);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);transition:opacity .35s ease}
+#twLoad.hide{opacity:0;pointer-events:none}
+#twLoad .ring{position:relative;width:168px;height:168px}
+#twLoad .ring .wolf{position:absolute;left:42px;top:34px;width:84px;height:100px;animation:twlPulse 2s ease-in-out infinite;
+  filter:drop-shadow(0 0 18px rgba(255,212,59,.12))}
+#twLoad .dots{position:absolute;inset:0;animation:twlSpin 1.4s steps(12) infinite}
+#twLoad .dots i{position:absolute;left:50%;top:50%;width:11px;height:11px;margin:-5.5px;border-radius:50%;background:#ffb347;
+  transform:rotate(calc(var(--k) * 30deg)) translateY(-76px);opacity:calc(.12 + var(--k) * .08)}
+#twLoad .txt{color:var(--text);font-size:16px;letter-spacing:.02em;text-align:center;padding:0 20px}
+#twLoad .sub{color:var(--muted);font-size:13px;margin-top:-14px}
+@keyframes twlSpin{to{transform:rotate(360deg)}}
+@keyframes twlPulse{0%,100%{opacity:.75;transform:scale(.97)}50%{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){#twLoad .dots{animation-duration:3s}#twLoad .ring .wolf{animation:none}}
 </style></head><body>
+<div id="twLoad" role="status" aria-live="polite"><div class="ring"><svg class="wolf" viewBox="94 52 324 428" aria-hidden="true"><g opacity="0.6"><polygon points="256,470 160,382 104,282 118,62 205,165 256,182 307,165 394,62 408,282 352,382" fill="#5b7088"/> <polygon points="118,62 205,165 150,212" fill="#3b4d61"/> <polygon points="394,62 307,165 362,212" fill="#3b4d61"/> <polygon points="104,282 150,212 205,165 256,182 196,262" fill="#6d849e"/> <polygon points="408,282 362,212 307,165 256,182 316,262" fill="#6d849e"/> <polygon points="104,282 196,262 214,340 160,382" fill="#4c5f75"/> <polygon points="408,282 316,262 298,340 352,382" fill="#4c5f75"/> <polygon points="256,182 316,262 298,340 256,440 214,340 196,262" fill="#9fb3c8"/> <polygon points="214,340 256,440 256,470 160,382" fill="#3b4d61"/> <polygon points="298,340 256,440 256,470 352,382" fill="#3b4d61"/> <polygon points="186,262 232,276 204,288" fill="#ffd43b"/> <polygon points="326,262 280,276 308,288" fill="#ffd43b"/> <polygon points="238,418 274,418 256,442" fill="#0f1720"/></g></svg>
+  <div class="dots"></div></div><div class="txt" id="twLoadTxt">Loading the latest weather…</div><div class="sub">Timberwolf Wx</div></div>
+<script>
+// loading screen: shown on arrival and while a location loads; always clears after 15 s
+(() => { const el = document.getElementById('twLoad'); el.querySelector('.dots').innerHTML = Array.from({length: 12}, (_, k) => `<i style="--k:${k}"></i>`).join('');
+  let since = Date.now(), cap = null, depth = 0;
+  const hideNow = () => { el.classList.add('hide'); clearTimeout(cap); };
+  window.twLoading = {
+    show(text) { depth++; document.getElementById('twLoadTxt').textContent = text || 'Loading the latest weather…';
+      if (el.classList.contains('hide')) since = Date.now(); el.classList.remove('hide'); clearTimeout(cap); cap = setTimeout(() => { depth = 0; hideNow(); }, 15000); },
+    hide() { depth = Math.max(0, depth - 1); if (depth) return; const wait = Math.max(0, 450 - (Date.now() - since)); setTimeout(() => { if (!depth) hideNow(); }, wait); }
+  };
+  window.twLoading.show('Loading the latest weather…');
+})();
+</script>
 <button id="menuBtn" aria-label="Open menu" title="Menu">☰</button>
 <div id="menuBack"></div>
 <nav id="menu" aria-label="Menu">
@@ -1707,15 +1736,17 @@ const alertUnits = t => !isF || !t ? t : t
     const ser = {}, now = Date.now();
     for (const [mn, h] of Object.entries(acc.models)) { if (!TW_MODELS.includes(mn)) continue;
       ser[mn] = h.time.map((t, i) => [Date.parse(t + 'Z'), (h.temperature_2m_previous_day1 || [])[i] == null ? null : h.temperature_2m_previous_day1[i] * 9 / 5 + 32]).filter(x => x[0] <= now); }
-    // Timberwolf as it would have been built each day (weights from earlier days only)
-    const obsBy = Object.fromEntries(obs), tws = [], dayOf = ms => new Date(ms).toLocaleDateString('en-CA', {timeZone: tz});
-    const allMs = [...new Set(Object.values(ser).flatMap(s => s.map(x => x[0])))].sort((a, b) => a - b);
-    allMs.forEach(ms => { const d = dayOf(ms), stats = {};
-      TW_MODELS.forEach(m => { if (!ser[m]) return; const e = ser[m].filter(([t, v]) => v != null && obsBy[t] != null && dayOf(t) < d && ms - t <= 7 * 864e5).map(([t, v]) => v - obsBy[t]);
+    // Timberwolf as it would have been built each day (weights from the 7 days before it only)
+    const obsBy = Object.fromEntries(obs), tws = [], dk = new Map(), dayOf = ms => { let d = dk.get(ms); if (d === undefined) { d = new Date(ms).toLocaleDateString('en-CA', {timeZone: tz}); dk.set(ms, d); } return d; };
+    const vals = {}; TW_MODELS.forEach(m => (ser[m] || []).forEach(([t, v]) => { if (v != null) (vals[t] = vals[t] || {})[m] = v; }));
+    const hours = Object.keys(vals).map(Number).sort((a, b) => a - b), days = [...new Set(hours.map(dayOf))].sort();
+    days.forEach(d => {
+      const start = hours.find(t => dayOf(t) === d), stats = {};
+      TW_MODELS.forEach(m => { const e = []; hours.forEach(t => { if (t < start && start - t <= 7 * 864e5 && vals[t][m] != null && obsBy[t] != null) e.push(vals[t][m] - obsBy[t]); });
         if (e.length) stats[m] = {t1: {n: e.length, bias: e.reduce((a, b) => a + b, 0) / e.length, mae: e.reduce((a, b) => a + Math.abs(b), 0) / e.length}}; });
-      const vals = {}; TW_MODELS.forEach(m => { const x = (ser[m] || []).find(q => q[0] === ms); if (x && x[1] != null) vals[m] = x[1]; });
-      const av = Object.keys(vals); if (!av.length) return; const w = twWeights(stats, av, 't1');
-      tws.push([ms, av.reduce((a, m) => a + w[m] * (vals[m] - twShrink((stats[m] || {}).t1)), 0)]); });
+      hours.forEach(t => { if (dayOf(t) !== d) return; const av = Object.keys(vals[t]); const w = twWeights(stats, av, 't1');
+        tws.push([t, av.reduce((a, m) => a + w[m] * (vals[t][m] - twShrink((stats[m] || {}).t1)), 0)]); });
+    });
     const hl = {TW: lbHiLo(tws, tz)}; Object.entries(ser).forEach(([m, s]) => hl[m] = lbHiLo(s, tz));
     const rows = [];
     Object.entries(real).forEach(([d, o]) => ['high', 'low'].forEach(kind => { if (o[kind] == null) return;
@@ -1918,15 +1949,17 @@ const alertUnits = t => !isF || !t ? t : t
   }
   async function show(p, force) {
     const gen = ++showGen, area = $('userArea');
+    if (window.twLoading) window.twLoading.show(`Loading ${p.name}…`);
+    const done = () => { if (window.twLoading) window.twLoading.hide(); };
     area.style.display = 'block'; kcSections().forEach(s => s.style.display = 'none');
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
-    try { const d = await loadPlace(p, force); if (gen !== showGen) return; render(p, d);
+    try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
         .catch(e => { const b = $('uRd'); if (b) b.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
       if (d.now) runAccuracy(p, d, force, gen); else twCity(p, d, null);
       runSoundings(p, d, force, gen); }
-    catch (e) { if (gen !== showGen) return; area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
+    catch (e) { done(); if (gen !== showGen) return; area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
       $('uRetry').onclick = ev => { ev.preventDefault(); show(p, true); }; }
   }
   function chips() {
@@ -1989,6 +2022,8 @@ const alertUnits = t => !isF || !t ? t : t
   };
   chips();
   if (active !== 'kc' && places.some(p => p.id === active)) select(active); else if (active !== 'kc') select('kc');
+  const firstDone = () => window.twLoading && window.twLoading.hide();
+  if (document.readyState === 'complete') setTimeout(firstDone, 50); else window.addEventListener('load', () => setTimeout(firstDone, 50));
 })();
 
 // ---- skew-T picker
