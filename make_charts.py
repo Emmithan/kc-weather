@@ -502,6 +502,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Sky view: the next 48 hours over Gardner &amp; Olathe</h2><div id="sky2d"></div></section>
 
+<section class="card c12"><h2>Forecast vs. reality: the last 24 hours</h2><div id="skyReplay"></div></section>
+
 <section class="card c12"><h2>HRRR analysis at Olathe (last balloon time: <span id="sfcTime"></span>)</h2><div class="stats" id="stats"></div></section>
 
 <section class="card c7"><h2>Skew-T</h2>

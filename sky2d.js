@@ -2,7 +2,8 @@
 // Everything on screen follows the model forecast hour by hour (Open-Meteo hourly data for both towns);
 // sleet comes from the site's own sounding-based precip type (OUTLOOK), since Open-Meteo has no sleet category.
 (() => {
-  const root = document.getElementById('sky2d'); if (!root) return;
+function makeSky(root, cfg = {}) {
+  if (!root) return null;
   const PTS = [{name: 'Gardner', lat: 38.8108, lon: -94.9272}, {name: 'Olathe', lat: 38.8814, lon: -94.8191}];
   const FEEDS = {HRRR: ['ncep_hrrr_conus', 'gfs_hrrr'], GFS: ['ncep_gfs_global', 'gfs_global', 'gfs_seamless'], ECMWF: ['ecmwf_ifs025', 'ecmwf_ifs']};
   const MCOL = {HRRR: '#ffb347', GFS: '#51cf66', ECMWF: '#b197fc'};
@@ -36,11 +37,13 @@
     <div class="muted" style="font-size:12px;margin-top:6px">Forecast playback, not a live view: clouds, rain, snow, ice, lightning, wind and fog follow the chosen model hour by hour,
       blending from Gardner's forecast on the left to Olathe's on the right. Drag the timeline to jump to any hour.
       Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener" style="color:#74c0fc">Open-Meteo.com</a> (CC BY 4.0); sleet from Timberwolf Wx's own sounding analysis.</div>`;
+  if (cfg.embedded) { root.querySelector('.simbar').style.display = 'none'; $('#skTl').style.display = 'none'; root.lastElementChild.style.display = 'none'; }
   const cv = $('#skCv'), g = cv.getContext('2d'), tl = $('#skTl'), tg = tl.getContext('2d'), wrap = $('#skWrap');
   const cloudCv = document.createElement('canvas'), cg = cloudCv.getContext('2d');
+  const fogCv = document.createElement('canvas');
 
   // ---------- state ----------
-  const S = {model: 'HRRR', D: null, hours: 0, t: 0, playing: true, speed: 1, secPerHour: 2, visible: true, W: 0, H: 0, u: 1, ground: 0};
+  const S = {model: cfg.model || 'HRRR', D: null, hours: 0, t: 0, playing: true, speed: 1, secPerHour: 2, visible: true, W: 0, H: 0, u: 1, ground: 0};
   let clouds = [], drops = [], splashes = [], bolts = [], flash = 0, stars = [], scene = null, lastTs = 0, carT = 0;
 
   // ---------- data ----------
@@ -102,7 +105,7 @@
         else if ([56, 57, 66, 67].includes(code)) fzraF = 1;
         else if (pr > 0) { const liqSnow = sn / 10; snowF = sn > 0 ? clamp(liqSnow / pr, 0.2, 1) : 0; if (!snowF && T <= 31.5) fzraF = 1; }
         if (code >= 95 && T <= 32) snowF = 1;
-        const st = soundingType(D.ms[i]);
+        const st = cfg.obs ? ((p.sleet_obs || [])[i] ? 'sleet' : null) : soundingType(D.ms[i]);
         if (pr > 0 && T <= 36 && st && st.includes('sleet')) { sleetF = st === 'sleet' ? 0.8 : 0.45; const k = 1 - sleetF; snowF *= k; fzraF *= k; }
         if (pr > 0 && T <= 33 && st && st.includes('freezing') && !fzraF) { fzraF = 0.6; snowF *= 0.4; }
         o.snowF.push(snowF); o.fzraF.push(fzraF); o.sleetF.push(sleetF);
@@ -131,6 +134,7 @@
   const P = (p, k, t) => at(S.D.pts[p][k], t), Dv = (p, k, t) => at(S.D.der[p][k], t), Dr = (p, k, t) => atR(S.D.der[p][k], t);
   const xBlend = x => clamp((x / S.W - 0.25) / 0.5, 0, 1);
   const PX = (k, t, x) => lerp(P(0, k, t) ?? 0, P(1, k, t) ?? 0, xBlend(x));
+  const PXn = (k, t, x) => { const a = P(0, k, t), b = P(1, k, t); if (a == null && b == null) return null; return lerp(a ?? b, b ?? a, xBlend(x)); };
   const DX = (k, t, x, r) => lerp((r ? Dr : Dv)(0, k, t) ?? 0, (r ? Dr : Dv)(1, k, t) ?? 0, xBlend(x));
   const mean = (k, t, r) => ((r ? Dr : Dv)(0, k, t) + (r ? Dr : Dv)(1, k, t)) / 2;
   const windU = (spd, dir) => spd == null || dir == null ? 0 : -spd * Math.sin(dir * Math.PI / 180);   // + = blowing toward the east (right)
@@ -339,7 +343,7 @@
     // a solid overcast deck under heavy low cover, so 100% really looks like 100%
     const deck = clamp((mean('low', S.t) - 0.78) / 0.22, 0, 1);
     if (deck > 0) { const yb = yAlt(mean('base', S.t)), dh = (40 + mean('rate', S.t, true) * 90) * S.u;
-      const gr = cg.createLinearGradient(0, yb - dh, 0, yb + 6 * S.u); gr.addColorStop(0, `rgba(235,238,242,${deck * 0.25})`); gr.addColorStop(0.55, `rgba(205,210,218,${deck * 0.9})`); gr.addColorStop(1, `rgba(150,158,170,${deck * 0.95})`);
+      const gr = cg.createLinearGradient(0, yb - dh, 0, yb + 6 * S.u); gr.addColorStop(0, 'rgba(235,238,242,0)'); gr.addColorStop(0.3, `rgba(225,229,235,${deck * 0.55})`); gr.addColorStop(0.6, `rgba(205,210,218,${deck * 0.9})`); gr.addColorStop(1, `rgba(150,158,170,${deck * 0.95})`);
       cg.fillStyle = gr; cg.fillRect(0, yb - dh, W, dh + 6 * S.u); }
     // rain curtains hanging under storm towers and heavy showers
     clouds.forEach(c => { if (c.layer !== 'low' || c.a < 0.3) return; const r = DX('rate', S.t, c.x, true); if (r < 0.08) return;
@@ -385,7 +389,7 @@
     g.fillStyle = rgb(mix([20, 22, 26], [70, 74, 80], L)); g.fillRect(0, roadY, W, 9 * u);
     const roadSnow = DX('depth', S.t, W / 2); if (roadSnow > 0.3) { g.fillStyle = `rgba(230,235,242,${clamp(roadSnow / 4, 0.15, 0.7) * (0.3 + 0.7 * L)})`; g.fillRect(0, roadY, W, 9 * u); }
     g.strokeStyle = rgb(mix([60, 60, 40], [230, 200, 90], L), 0.7); g.setLineDash([10 * u, 12 * u]); g.lineWidth = 1; g.beginPath(); g.moveTo(0, roadY + 4.5 * u); g.lineTo(W, roadY + 4.5 * u); g.stroke(); g.setLineDash([]);
-    const slow = 1 - clamp(roadSnow / 3 + DX('ice', S.t, W / 2) * 2 + clamp(1 - (PX('visibility', S.t, W / 2) ?? 10) / 1, 0, 1) * 0.5, 0, 0.7), night = 1 - Lt.day;
+    const slow = 1 - clamp(roadSnow / 3 + DX('ice', S.t, W / 2) * 2 + clamp(1 - (PXn('visibility', S.t, W / 2) ?? 10) / 1, 0, 1) * 0.5, 0, 0.7), night = 1 - Lt.day;
     sc.cars.forEach(c => { c.x += c.dir * c.v * slow * dt; if (c.x > W + 30) c.x = -30; if (c.x < -30) c.x = W + 30;
       const cy = roadY + (c.dir > 0 ? 5.5 : 0.6) * u, cw = 13 * u;
       g.fillStyle = rgb(mix([20, 20, 24], c.c.match(/\w\w/g).map(h => parseInt(h, 16)), L)); g.fillRect(c.x - cw / 2, cy - 2.6 * u, cw, 3.6 * u); g.fillRect(c.x - cw * 0.28, cy - 4.6 * u, cw * 0.5, 2.2 * u);
@@ -455,10 +459,22 @@
       g.lineWidth = 0.8 * u; b.br.forEach(s => { g.beginPath(); s.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); }); });
   }
   function drawFog(Lt) {
-    for (let i = 0; i < 12; i++) { const x0 = i / 12 * S.W, v = PX('visibility', S.t, x0 + S.W / 24); if (v == null || v > 4) continue;
-      const a = clamp((4 - v) / 3.6, 0, 0.92), top = S.ground - (40 + (4 - v) * 30) * S.u;
-      const gr = g.createLinearGradient(0, top, 0, S.H); const c = mix([40, 46, 54], [205, 210, 216], Lt.light);
-      gr.addColorStop(0, rgb(c, 0)); gr.addColorStop(0.45, rgb(c, a * 0.85)); gr.addColorStop(1, rgb(c, a)); g.fillStyle = gr; g.fillRect(x0, top, S.W / 12 + 1, S.H - top); }
+    // fog as one smooth layer: thickness and density vary across the scene without strip seams
+    const N = 24, c = mix([40, 46, 54], [205, 210, 216], Lt.light), vis = []; let any = false;
+    for (let i = 0; i <= N; i++) { const v = PXn('visibility', S.t, i / N * S.W); vis.push(v); if (v != null && v <= 4) any = true; }
+    if (any) {
+      const dens = vis.map(v => v == null || v > 4 ? 0 : clamp((4 - v) / 3.6, 0, 0.92)), topY = i => S.ground - (40 + (dens[i] / 0.92) * 3.6 * 30) * S.u;
+      const top = Math.min(...dens.map((_, i) => topY(i)));
+      // build the fog on its own layer (so softening its top edge can't erase the sky), then lay it over the scene
+      if (fogCv.width !== cv.width || fogCv.height !== cv.height) { fogCv.width = cv.width; fogCv.height = cv.height; }
+      const f = fogCv.getContext('2d'); f.setTransform(cv.width / S.W, 0, 0, cv.height / S.H, 0, 0); f.clearRect(0, 0, S.W, S.H);
+      const fx = f.createLinearGradient(0, 0, S.W, 0); dens.forEach((a, i) => fx.addColorStop(i / N, rgb(c, a)));
+      f.save(); f.beginPath(); f.moveTo(0, S.H); dens.forEach((_, i) => f.lineTo(i / N * S.W, topY(i))); f.lineTo(S.W, S.H); f.closePath(); f.clip();
+      f.fillStyle = fx; f.fillRect(0, top, S.W, S.H - top); f.restore();
+      const gy = f.createLinearGradient(0, top, 0, S.ground); gy.addColorStop(0, 'rgba(0,0,0,1)'); gy.addColorStop(0.55, 'rgba(0,0,0,0)');   // soft top edge
+      f.globalCompositeOperation = 'destination-out'; f.fillStyle = gy; f.fillRect(0, top, S.W, S.ground - top); f.globalCompositeOperation = 'source-over';
+      g.drawImage(fogCv, 0, 0, S.W, S.H);
+    }
     if (flash > 0) { g.fillStyle = `rgba(225,232,255,${flash * 0.35})`; g.fillRect(0, 0, S.W, S.H); }
   }
   function drawLabels() {
@@ -483,10 +499,10 @@
     else if (rate > 0.005 && fz > 0.5 && !/[Ff]reezing/.test(cond)) cond = 'Freezing rain';
     const T = P(i, 'temperature_2m', t), F = P(i, 'apparent_temperature', t), ws = P(i, 'wind_speed_10m', t), wg = P(i, 'wind_gusts_10m', t), wd = P(i, 'wind_direction_10m', t);
     const dep = Dv(i, 'depth', t), vis = P(i, 'visibility', t);
-    $('#skTime').innerHTML = `${fmtT(msAt(t)).replace(',', '')} <span style="font-size:13px;color:${MCOL[S.model]};font-weight:700;margin-left:6px">${S.model}</span>`;
+    $('#skTime').innerHTML = `${fmtT(msAt(t)).replace(',', '')} <span style="font-size:13px;color:${cfg.obs ? '#e6edf3' : MCOL[S.model]};font-weight:700;margin-left:6px">${cfg.label || S.model}</span>`;
     $('#skCond').textContent = [cond, T == null ? '' : `${Math.round(T)}°F` + (F != null && Math.abs(F - T) >= 2 ? ` (feels ${Math.round(F)}°)` : ''),
       ws == null ? '' : `wind ${cmp(wd)} ${Math.round(ws)} mph` + (wg != null && wg - ws >= 8 ? `, gusts ${Math.round(wg)}` : ''),
-      rate > 0.005 ? `${rate.toFixed(2)}" this hour` : '', dep >= 0.5 ? `${dep.toFixed(1)}" on the ground` : '', vis != null && vis < 3 ? `visibility ${vis < 1 ? vis.toFixed(1) : Math.round(vis)} mi` : ''].filter(Boolean).join(' · ') + ' (Olathe)';
+      rate > 0.005 ? `${rate.toFixed(2)}" this hour` : '', dep >= 0.5 ? `${dep.toFixed(1)}" on the ground` : '', vis != null && vis < 3 ? `visibility ${vis < 1 ? vis.toFixed(1) : Math.round(vis)} mi` : ''].filter(Boolean).join(' · ') + (cfg.obs ? ' (Olathe airport)' : ' (Olathe)');
   }
   function drawTimeline() {
     const W = tl.clientWidth || S.W, H = 78, n = S.hours, x = h => 6 + (W - 12) * h / n, D = S.D, o = D.pts[1], dv = D.der[1];
@@ -544,9 +560,154 @@
   tl.addEventListener('pointerup', () => { drag = false; S.playing = wasPlaying; });
   let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (root.offsetParent === null) return; resize(); if (S.D) snapTimeline(); }, 150); });
   if ('IntersectionObserver' in window) new IntersectionObserver(es => es.forEach(e => S.visible = e.isIntersecting), {rootMargin: '100px'}).observe(wrap);
-  window.TW_SKY = S;   // handy for testing
+  if (!cfg.embedded) window.TW_SKY = S;   // handy for testing
   resize(); requestAnimationFrame(frame);
+  if (cfg.embedded) {
+    $('#skMsg').textContent = cfg.waiting || 'Loading…';
+    return {
+      S, setMessage(t) { const m = $('#skMsg'); if (t) { m.style.display = 'flex'; m.innerHTML = t; } else m.style.display = 'none'; },
+      setData(D) { derive(D); S.D = D; S.hours = D.hours; S.t = 0; S.playing = false; resize(); snapTimeline(); hud(); $('#skMsg').style.display = 'none'; },
+      setT(t) { if (!S.D) return; S.t = clamp(t, 0, S.hours - 0.01); if (performance.now() - (S.hudT || 0) > 120) { hud(); S.hudT = performance.now(); } },
+      setModel(m) { S.model = m; cfg.model = m; }, cfg};
+  }
   const startLoad = () => load('HRRR');
   if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); startLoad(); } }, {rootMargin: '600px'}); io.observe(wrap); }
   else startLoad();
+}
+
+// the main 48-hour sky view
+makeSky(document.getElementById('sky2d'));
+
+// ---------- Forecast vs. reality: replay the last 24 hours ----------
+// Top: a model's forecast made about a day ahead (Open-Meteo previous-runs archive).
+// Bottom: what really happened, rebuilt from the New Century (KIXD, Gardner side) and Olathe (KOJC) airport reports.
+(() => {
+  const host = document.getElementById('skyReplay'); if (!host) return;
+  const PTS = [{name: 'Gardner', lat: 38.8108, lon: -94.9272, st: 'KIXD'}, {name: 'Olathe', lat: 38.8814, lon: -94.8191, st: 'KOJC'}];
+  const FEEDS = {HRRR: ['ncep_hrrr_conus', 'gfs_hrrr'], GFS: ['ncep_gfs_global', 'gfs_global', 'gfs_seamless'], ECMWF: ['ecmwf_ifs025', 'ecmwf_ifs']};
+  const MCOL = {HRRR: '#ffb347', GFS: '#51cf66', ECMWF: '#b197fc'};
+  const FULL = ['temperature_2m', 'dew_point_2m', 'precipitation', 'rain', 'showers', 'snowfall', 'weather_code', 'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid',
+    'cloud_cover_high', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'visibility'];
+  const SAFE = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'weather_code', 'cloud_cover', 'wind_speed_10m', 'wind_direction_10m'];
+  const ENGINE = ['temperature_2m', 'dew_point_2m', 'apparent_temperature', 'precipitation', 'rain', 'showers', 'snowfall', 'snow_depth', 'weather_code', 'cloud_cover',
+    'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'visibility', 'freezing_level_height',
+    'wind_speed_500hPa', 'wind_direction_500hPa', 'wind_speed_850hPa', 'wind_direction_850hPa', 'relative_humidity_850hPa', 'relative_humidity_700hPa', 'relative_humidity_500hPa', 'relative_humidity_300hPa'];
+  const tfetch = (u, o = {}) => { const c = new AbortController(), t = setTimeout(() => c.abort(), 25000); return fetch(u, {...o, signal: c.signal}).finally(() => clearTimeout(t)); };
+  host.innerHTML = `
+    <div class="simbar" style="margin-bottom:8px"><span class="muted">Forecast from</span> <span data-rpm></span>
+      <button class="btn" data-rpplay style="min-width:86px">▶ Play</button>
+      <input type="range" data-rpsl min="0" max="23" step="0.05" value="0" style="flex:1;min-width:160px;accent-color:#ffb347">
+      <span data-rplbl style="font-weight:700;min-width:120px"></span></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(460px,100%),1fr));gap:12px">
+      <div><div style="font-weight:700;margin-bottom:6px" data-rpta></div><div data-rpa></div></div>
+      <div><div style="font-weight:700;margin-bottom:6px">✅ What really happened <span class="muted" style="font-weight:400">(airport reports: New Century on the left, Olathe on the right)</span></div><div data-rpb></div></div></div>
+    <div data-rpscore style="margin-top:12px"></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">Both views play the same 24 hours. The top is what the model expected about a day ahead; the bottom is rebuilt from the
+      airport weather reports (temperature, wind, clouds, rain, snow, fog). Forecast archive: <a href="https://open-meteo.com/" target="_blank" rel="noopener" style="color:#74c0fc">Open-Meteo</a>; reports: National Weather Service.</div>`;
+  const q = s => host.querySelector(s);
+  // each view needs the sky-view markup: borrow it from a fresh engine copy
+  const mk = (sel, opts) => { const el = q(sel); return makeSky(el, {embedded: true, ...opts}); };
+  let model = (() => { try { return localStorage.getItem('tw_rp_model') || 'HRRR'; } catch (e) { return 'HRRR'; } })(); if (!FEEDS[model]) model = 'HRRR';
+  const A = mk('[data-rpa]', {model, label: `${model} forecast`, waiting: 'Loading the forecast archive…'}), B = mk('[data-rpb]', {obs: true, label: 'Observed', waiting: 'Loading airport reports…'});
+  if (!A || !B) return;
+  // time base: the 24 full hours ending at the last top of the hour
+  const end = Math.floor(Date.now() / 3600e3) * 3600e3 - 3600e3, start = end - 24 * 3600e3, base = Array.from({length: 25}, (_, i) => start + i * 3600e3);
+  const fmt = ms => new Date(ms).toLocaleString('en-US', {timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric'});
+  let t = 0, playing = false, last = 0, obsD = null, fcD = null;
+
+  async function forecast(mn) {
+    for (const id of FEEDS[mn]) {
+      for (const list of [FULL, SAFE]) {
+        try { const r = await tfetch(`https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${PTS.map(p => p.lat).join(',')}&longitude=${PTS.map(p => p.lon).join(',')}&models=${id}` +
+            `&hourly=${list.map(v => v + '_previous_day1').join(',')}&past_days=2&forecast_days=1&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=GMT`);
+          if (!r.ok) continue; let js = await r.json(); if (!Array.isArray(js)) js = [js];
+          const pts = js.map(j => { const h = j.hourly || {}, idx = {}; (h.time || []).forEach((tt, i) => idx[Date.parse(tt + 'Z')] = i); const units = j.hourly_units || {}, o = {};
+            ENGINE.forEach(k => { const arr = h[k + '_previous_day1']; o[k] = base.map(ms => arr && idx[ms] != null ? arr[idx[ms]] : null); });
+            const vu = units.visibility_previous_day1 || ''; o.visibility = o.visibility.map(v => v == null ? null : /ft/.test(vu) ? v / 5280 : v / 1609.34);
+            // no visibility in the archive: fall back to the weather code (fog codes only), otherwise leave it unknown (= no fog)
+            if (o.visibility.every(v => v == null)) o.visibility = o.weather_code.map(c => c === 45 || c === 48 ? 0.5 : null);
+            return o; });
+          if (pts.every(p => p.temperature_2m.filter(v => v != null).length >= 20)) return {ms: base, pts, hours: 24};
+        } catch (e) { }
+      }
+    }
+    throw new Error(`no ${mn} forecast archive for yesterday`);
+  }
+  // airport report -> the sky engine's fields
+  function fromObs(o) {
+    const v = k => o[k] && o[k].value != null ? o[k].value : null, f = c => c == null ? null : c * 9 / 5 + 32, mph = k => k == null ? null : k * 0.621371;
+    const raw = ((o.presentWeather || []).map(w => w.rawString || '').join(' ') + ' ' + (o.textDescription || '')).toUpperCase(), heavy = /\+|HEAVY/.test(raw), light = /(^|\s)-|LIGHT/.test(raw);
+    let code = 0, liq = 0, snow = 0, sleet = 0;
+    const has = re => re.test(raw);
+    if (has(/TS|THUNDER/)) { code = 95; liq = 0.2; }
+    else if (has(/FZRA|FZDZ|FREEZING/)) { code = heavy ? 67 : 66; liq = heavy ? 0.1 : 0.04; }
+    else if (has(/PL|ICE PELLETS|SLEET/)) { code = 66; liq = 0.04; sleet = 1; }
+    else if (has(/SN|SNOW/)) { code = heavy ? 75 : light ? 71 : 73; liq = heavy ? 0.1 : light ? 0.02 : 0.05; snow = liq * 10; }
+    else if (has(/RA|RAIN/)) { code = has(/SH/) ? 80 : heavy ? 65 : light ? 61 : 63; liq = heavy ? 0.35 : light ? 0.03 : 0.12; }
+    else if (has(/DZ|DRIZZLE/)) { code = 51; liq = 0.01; }
+    else if (has(/FG|FOG/)) code = 45;
+    const pl = v('precipitationLastHour'); if (pl != null && pl > 0) liq = pl / 25.4;
+    const layers = {low: 0, mid: 0, high: 0}, amt = {FEW: 25, SCT: 50, BKN: 80, OVC: 100, VV: 100};
+    (o.cloudLayers || []).forEach(l => { const a = amt[l.amount] || 0, b = l.base && l.base.value != null ? l.base.value : 1000;
+      const k = b < 2000 ? 'low' : b < 6000 ? 'mid' : 'high'; layers[k] = Math.max(layers[k], a); });
+    const vis = v('visibility');
+    return {temperature_2m: f(v('temperature')), dew_point_2m: f(v('dewpoint')), wind_speed_10m: mph(v('windSpeed')), wind_direction_10m: v('windDirection'),
+      wind_gusts_10m: mph(v('windGust')), visibility: vis == null ? null : vis / 1609.34, weather_code: code || (layers.low >= 80 ? 3 : Math.max(layers.low, layers.mid) >= 50 ? 2 : layers.low + layers.mid > 0 ? 1 : 0),
+      precipitation: liq, rain: snow ? 0 : liq, snowfall: snow, sleet_obs: sleet, cloud_cover_low: layers.low, cloud_cover_mid: layers.mid, cloud_cover_high: layers.high,
+      cloud_cover: Math.max(layers.low, layers.mid, layers.high), cape: code === 95 ? 1200 : 0};
+  }
+  async function observed() {
+    const pts = await Promise.all(PTS.map(async p => {
+      const r = await tfetch(`https://api.weather.gov/stations/${p.st}/observations?start=${new Date(start - 2 * 3600e3).toISOString().slice(0, 19)}Z&limit=200`, {headers: {Accept: 'application/geo+json'}});
+      if (!r.ok) throw new Error(`${p.st} reports unavailable`);
+      const feats = ((await r.json()).features || []).map(f => f.properties).filter(o => o.temperature && o.temperature.value != null);
+      const o = {}; ENGINE.concat(['sleet_obs']).forEach(k => o[k] = []);
+      let prev = null;
+      base.forEach(ms => { const near = feats.reduce((a, x) => { const d = Math.abs(Date.parse(x.timestamp) - ms); return d < 40 * 60e3 && (!a || d < a.d) ? {x, d} : a; }, null);
+        const row = near ? fromObs(near.x) : prev; prev = row;
+        ENGINE.concat(['sleet_obs']).forEach(k => o[k].push(row && row[k] != null ? row[k] : null)); });
+      if (o.temperature_2m.filter(v => v != null).length < 12) throw new Error(`too few ${p.st} reports`);
+      // fill any leading gaps
+      ENGINE.forEach(k => { const first = o[k].find(v => v != null); o[k] = o[k].map(v => v ?? first ?? null); });
+      return o; }));
+    return {ms: base, pts, hours: 24};
+  }
+  function score() {
+    if (!fcD || !obsD) return;
+    const F = fcD.pts[1], O = obsD.pts[1], nn = a => a.filter(v => v != null && isFinite(v));
+    const hi = a => Math.max(...nn(a)), lo = a => Math.min(...nn(a)), sum = a => nn(a).reduce((x, y) => x + y, 0);
+    const wetHrs = p => p.precipitation.filter(v => (v || 0) >= 0.005).length;
+    const rows = [['High', hi(F.temperature_2m), hi(O.temperature_2m), '°F', 0, 3], ['Low', lo(F.temperature_2m), lo(O.temperature_2m), '°F', 0, 3],
+      ['Strongest gust', hi(F.wind_gusts_10m.length && nn(F.wind_gusts_10m).length ? F.wind_gusts_10m : F.wind_speed_10m), hi(nn(O.wind_gusts_10m).length ? O.wind_gusts_10m : O.wind_speed_10m), ' mph', 0, 8],
+      ['Hours with rain or snow', wetHrs(F), wetHrs(O), '', 0, 3], ['Snow', sum(F.snowfall), sum(O.snowfall), '"', 1, 0.75]];
+    q('[data-rpscore]').innerHTML = `<div style="overflow-x:auto"><table style="max-width:640px"><tr><th>Olathe, last 24 hours</th><th style="color:${MCOL[model]}">${model} forecast</th><th>What happened</th><th>Miss</th></tr>
+      ${rows.map(([n, f, o, u, d, ok]) => { const e = f - o, good = Math.abs(e) <= ok;
+        return `<tr><td>${n}</td><td>${isFinite(f) ? f.toFixed(d) + u : '–'}</td><td>${isFinite(o) ? o.toFixed(d) + u : '–'}</td>
+          <td style="color:${!isFinite(e) ? '' : good ? '#51cf66' : '#ff922b'}">${!isFinite(e) ? '–' : (Math.abs(e) < 0.05 ? 'spot on' : `${e > 0 ? '+' : ''}${e.toFixed(d)}${u}`)}</td></tr>`; }).join('')}</table></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">Snow for "what happened" is estimated from how heavy the airport reported it, since airports don't measure snowfall every hour.</div>`;
+  }
+  const buttons = () => { q('[data-rpm]').innerHTML = Object.keys(FEEDS).map(m => `<button class="btn${m === model ? ' on' : ''}" data-rpmb="${m}" style="border-color:${MCOL[m]}">${m}</button>`).join('');
+    host.querySelectorAll('[data-rpmb]').forEach(b => b.onclick = () => { model = b.dataset.rpmb; try { localStorage.setItem('tw_rp_model', model); } catch (e) { } loadForecast(); }); };
+  async function loadForecast() {
+    buttons(); q('[data-rpta]').innerHTML = `🔮 What <span style="color:${MCOL[model]}">${model}</span> predicted a day ahead`;
+    A.setModel(model); A.cfg.label = `${model} forecast`; A.setMessage(`Loading ${model}'s forecast from yesterday…`);
+    try { fcD = await forecast(model); A.setData(fcD); A.setT(t); score(); }
+    catch (e) { A.setMessage(`Couldn't load the forecast archive (${e.message}).`); }
+  }
+  async function loadObs() {
+    try { obsD = await observed(); B.setData(obsD); B.setT(t); score(); }
+    catch (e) { B.setMessage(`Couldn't load the airport reports (${e.message}).`); }
+  }
+  const sl = q('[data-rpsl]'), lbl = q('[data-rplbl]'), play = q('[data-rpplay]');
+  const show = () => { A.setT(t); B.setT(t); sl.value = t; lbl.textContent = fmt(base[0] + t * 3600e3); };
+  sl.oninput = () => { t = +sl.value; playing = false; play.textContent = '▶ Play'; show(); };
+  play.onclick = () => { playing = !playing; play.textContent = playing ? '❚❚ Pause' : '▶ Play'; last = performance.now(); };
+  const tick = ts => { requestAnimationFrame(tick); if (!playing || document.hidden) { last = ts; return; }
+    t += Math.min(0.05, (ts - last) / 1000) / 1.5; last = ts; if (t >= 23.99) t = 0; show(); };
+  requestAnimationFrame(tick); show();
+  let started = false;
+  const go = () => { if (started) return; started = true; loadForecast(); loadObs(); };
+  if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '500px'}); io.observe(host); }
+  else go();
+})();
 })();
