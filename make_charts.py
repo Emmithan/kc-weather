@@ -1797,14 +1797,20 @@ const alertUnits = t => !isF || !t ? t : t
     opt.points.forEach((p, i) => L.circleMarker([p.lat, p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'})
       .bindTooltip(p.name, {permanent: opt.points.length > 1, direction: opt.points.length > 1 ? (i ? 'left' : 'right') : 'top', offset: opt.points.length > 1 ? [i ? -8 : 8, 0] : [0, -6], className: 'simlbl'}).addTo(map));
     map.createPane('radar'); const rp = map.getPane('radar'); rp.style.zIndex = 400;
-    const bucket = Math.floor(Date.now() / 300e3), frames = [], T = ms => new Date(ms).toLocaleTimeString('en-US', {timeZone: opt.tz, hour: 'numeric', minute: '2-digit'});
-    for (let m = 55; m >= 5; m -= 5) frames.push({layer: `nexrad-n0q-900913-m${String(m).padStart(2, '0')}m`, ms: bucket * 300e3 - m * 60e3, fc: false});
-    frames.push({layer: 'nexrad-n0q-900913', ms: bucket * 300e3, fc: false, now: true});
-    const tl = fr => fr.tl || (fr.tl = L.tileLayer(IEM_TMS + fr.layer + '/{z}/{x}/{y}.png' + (fr.fc ? '' : `?b=${bucket}`),
-      {opacity: 0.8, maxNativeZoom: 9, maxZoom: 10, pane: 'radar', updateWhenIdle: true, keepBuffer: 1}));
+    // newest mosaic that's surely finished (they're made every 5 minutes and take a few minutes to post)
+    const latest = Math.floor((Date.now() - 7 * 60e3) / 300e3) * 300e3, frames = [], T = ms => new Date(ms).toLocaleTimeString('en-US', {timeZone: opt.tz, hour: 'numeric', minute: '2-digit'});
+    const stampOf = ms => new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 12);
+    for (let m = 55; m >= 0; m -= 5) frames.push({layer: `ridge::USCOMP-N0Q-${stampOf(latest - m * 60e3)}`, ms: latest - m * 60e3, fc: false, now: m === 0});
+    const tl = fr => { if (fr.tl) return fr.tl;
+      fr.tl = L.tileLayer((fr.fc ? IEM_TMS : 'https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/') + fr.layer + '/{z}/{x}/{y}.png',
+        {opacity: 0.8, maxNativeZoom: fr.fc ? 9 : 10, maxZoom: 10, pane: 'radar', updateWhenIdle: true, keepBuffer: 1});
+      // a tile that fails (still being made, or a hiccup) gets one more try a few seconds later instead of leaving a hole
+      fr.tl.on('tileerror', e => { const img = e.tile; if (!img || img.dataset.retried) return; img.dataset.retried = '1';
+        setTimeout(() => { if (!dead) img.src = e.tile.src.split('?')[0] + '?retry=' + Date.now(); }, 4000); });
+      return fr.tl; };
     // smooth the blocky source grids (radar ~1 km, HRRR 3 km): blur by about half a grid box at the current zoom
     const setBlur = () => { const f = frames[cur]; if (!f) return; const mpp = 156543.03 * Math.cos(opt.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
-      rp.style.filter = f.fc ? `blur(${Math.min(12, Math.max(1.5, 3000 / mpp * 0.65)).toFixed(2)}px) saturate(1.3)` : `blur(${Math.min(8, Math.max(0.8, 1000 / mpp * 0.85)).toFixed(2)}px) saturate(1.15)`; };
+      rp.style.filter = f.fc ? `blur(${Math.min(4, Math.max(1, 3000 / mpp * 0.4)).toFixed(2)}px) saturate(1.3) contrast(1.08)` : `blur(${Math.min(2.2, Math.max(0.5, 1000 / mpp * 0.45)).toFixed(2)}px) saturate(1.15) contrast(1.08)`; };
     const sl = document.getElementById(opt.id + 'Sl'), lbl = document.getElementById(opt.id + 'Lbl'), play = document.getElementById(opt.id + 'Play');
     let cur = frames.length - 1, timer = null, onMap = new Set(), dead = false;
     const show = i => {
