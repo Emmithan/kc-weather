@@ -477,6 +477,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Best time to… (Olathe)</h2><div id="plKC"><div class="muted">Finding the best times this week…</div></div></section>
 
+<section class="card c12"><h2>School-morning impact (Olathe &amp; Gardner)</h2><div id="scKC"><div class="muted">Checking bus-time weather…</div></div></section>
+
 <section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
 
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
@@ -978,6 +980,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Timberwolf forecast: ${p.name}</h2><div id="uTw"><div class="muted">Building the Timberwolf forecast…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>How sure are we? (${p.name})</h2><div id="uCf"><div class="muted">Checking how much the models agree…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Best time to… (${p.name})</h2><div id="uPl"><div class="muted">Finding the best times this week…</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>School-morning impact (${p.name})</h2><div id="uSc"><div class="muted">Checking bus-time weather…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
@@ -1503,6 +1506,7 @@ const alertUnits = t => !isF || !t ? t : t
     const conf = twConfidence(H, stats, opt.tz, {soundings: opt.soundings}), cfBy = Object.fromEntries(conf.map(c => [c.key, c]));
     try { renderConfidence(opt.confBox, conf, opt.name); } catch (e) { if (opt.confBox) opt.confBox.innerHTML = `<div class="muted">Couldn't work out confidence (${esc(e.message)}).</div>`; }
     try { renderPlanner(opt.planBox, H, opt); } catch (e) { if (opt.planBox) opt.planBox.innerHTML = `<div class="muted">Couldn't build the planner (${esc(e.message)}).</div>`; }
+    try { renderSchool(opt.schoolBox, H, opt); } catch (e) { if (opt.schoolBox) opt.schoolBox.innerHTML = `<div class="muted">Couldn't build the school-morning outlook (${esc(e.message)}).</div>`; }
     const days = twDaily(H, opt.tz), bt = twBacktest(opt.acc, opt.tz), f0 = v => v == null || !isFinite(v) ? '–' : Math.round(v), f1 = v => v == null || !isFinite(v) ? '–' : v.toFixed(1);
     const dl = k => { const d = new Date(k + 'T12:00:00Z'); return {w: d.toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'}), md: d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'})}; };
     const nwsFor = k => { const ps = opt.nws || []; const dk = iso => new Date(iso).toLocaleDateString('en-CA', {timeZone: opt.tz});
@@ -1569,7 +1573,8 @@ const alertUnits = t => !isF || !t ? t : t
           if (!r.sounding_ptype || !(r.qpf_step_in >= 0.01)) return; const k = new Date(r.valid_utc).toLocaleDateString('en-CA', {timeZone: 'America/Chicago'});
           (snd[k] = snd[k] || {}); if (!snd[k][m]) snd[k][m] = r.sounding_ptype; }));
         renderTimberwolf(box, {name: 'Olathe', station: 'KOJC (Olathe)', tz: 'America/Chicago', models, acc, nws: (NWS.Olathe || {}).periods, chartId: 'twChartKC', record: TWREC,
-          confBox: document.getElementById('cfKC'), soundings: snd, planBox: document.getElementById('plKC'), nwsHourly: (NWS.Olathe || {}).hourly, lat: 38.8814, lon: -94.8191});
+          confBox: document.getElementById('cfKC'), soundings: snd, planBox: document.getElementById('plKC'), nwsHourly: (NWS.Olathe || {}).hourly, lat: 38.8814, lon: -94.8191,
+          schoolBox: document.getElementById('scKC'), districts: DISTRICTS});
       } catch (e) { box.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}). <a href="#" style="color:#74c0fc">Try again</a></div>`;
         box.querySelector('a').onclick = ev => { ev.preventDefault(); go(true); }; }
     };
@@ -2029,13 +2034,104 @@ const alertUnits = t => !isF || !t ? t : t
     draw();
   }
 
+  // ---------- School-morning impact ----------
+  // What the weather will be like at bus time (6-8 AM) on each school day: snow overnight and on the roads,
+  // snow falling during bus routes, ice, black ice after rain, fog, heavy rain and wind chill.
+  // It rates conditions only; it doesn't guess what a district will decide.
+  const dateRange = (a, b) => { const out = []; for (let t = new Date(a + 'T12:00:00Z'); t <= new Date(b + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1)) out.push(t.toISOString().slice(0, 10)); return out; };
+  // 2026-27 calendars (from the districts' published calendars; check them for changes)
+  const DISTRICTS = [
+    {name: 'Olathe Public Schools (USD 233)', short: 'Olathe', year: ['2026-08-14', '2027-05-21'], url: 'https://www.olatheschools.org/Page/2',
+      off: new Set([...dateRange('2026-11-23', '2026-11-27'), ...dateRange('2026-12-21', '2027-01-01'), '2027-01-04', '2027-01-05', '2027-01-18', '2027-02-05', ...dateRange('2027-03-15', '2027-03-19')]),
+      notes: {'2026-12-18': 'half day (morning) for K–12'}},
+    {name: 'Gardner Edgerton (USD 231)', short: 'Gardner', year: ['2026-08-13', '2027-05-21'], url: 'https://www.usd231.com',
+      off: new Set([...dateRange('2026-11-25', '2026-11-27'), ...dateRange('2026-12-21', '2027-01-01'), '2027-01-04', ...dateRange('2027-03-15', '2027-03-19')]),
+      notes: {'2026-12-18': 'no school for grades PK–4'}}
+  ];
+  const isWeekend = k => [0, 6].includes(new Date(k + 'T12:00:00Z').getUTCDay());
+  const schoolDay = (dist, k) => !isWeekend(k) && (!dist || (k >= dist.year[0] && k <= dist.year[1] && !dist.off.has(k)));
+  const nextSchoolDay = (dist, from) => { let t = new Date(from + 'T12:00:00Z'); for (let i = 0; i < 300; i++) { t.setUTCDate(t.getUTCDate() + 1); const k = t.toISOString().slice(0, 10); if (schoolDay(dist, k)) return k; } return null; };
+  const IMPACT = [['None', '#495057'], ['Low', '#51cf66'], ['Moderate', '#ffd43b'], ['High', '#ff922b'], ['Extreme', '#ff6b6b']];
+  function schoolImpact(H, nwsHourly, tz, days) {
+    const nws = {}; (nwsHourly || []).forEach(q => { nws[new Date(q.time).toISOString().slice(0, 13)] = q; });
+    const loc = ms => { const s = new Date(ms).toLocaleString('en-CA', {timeZone: tz, hour12: false}); return {d: s.slice(0, 10), h: +s.slice(12, 14) % 24}; };
+    const rows = H.map(r => { const q = loc(r.ms), n = nws[new Date(r.ms).toISOString().slice(0, 13)] || {};
+      const snowM = r.sn ?? 0, snowN = n.snow_in, snow = snowN != null ? (snowM + snowN) / 2 : snowM;
+      const iceN = n.ice_in, iceM = (r.p ?? 0) >= 0.01 && r.t <= 32 && snowM < (r.p ?? 0) * 3 ? (r.p ?? 0) * 0.7 : 0;
+      return {...r, ...q, snow, ice: iceN != null ? Math.max(iceN, iceM * 0.5) : iceM, short: n.short || '', rh: rhOf(r.t, r.td)}; });
+    const prevDay = k => { const t = new Date(k + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - 1); return t.toISOString().slice(0, 10); };
+    const out = [];
+    [...new Set(rows.map(r => r.d))].forEach(k => {
+      const pk = prevDay(k), bus = rows.filter(r => r.d === k && r.h >= 6 && r.h <= 8);
+      if (bus.length < 2 || bus[bus.length - 1].ms < Date.now()) return;
+      const night = rows.filter(r => (r.d === pk && r.h >= 18) || (r.d === k && r.h < 8)), before = rows.filter(r => r.d === pk && r.h >= 6 && r.h < 18);
+      const sum = (a, f) => a.reduce((s, r) => s + (f(r) || 0), 0);
+      const snowNight = sum(night, r => r.snow), snowBefore = sum(before, r => r.snow), coldNight = night.length && Math.max(...night.map(r => r.t)) <= 32;
+      const road = snowNight + snowBefore * (coldNight ? 0.4 : 0.15), busRate = Math.max(...bus.map(r => r.snow)), ice = sum(night.concat(bus), r => r.ice);
+      const rainBefore = sum(rows.filter(r => (r.d === pk && r.h >= 12) || (r.d === k && r.h < 6)), r => r.snow < (r.p ?? 0) * 2 ? r.p : 0);
+      const busT = Math.min(...bus.map(r => r.t)), wc = Math.min(...bus.map(r => feelsLike(r.t, r.wind, r.rh) ?? r.t));
+      const fog = bus.some(r => /fog/i.test(r.short)), rainBus = Math.max(...bus.map(r => r.snow < (r.p ?? 0) * 2 ? (r.p ?? 0) : 0));
+      const parts = [];   // [level, reason]
+      const left = road - snowNight;
+      if (road >= 0.1) parts.push([road >= 6 ? 4 : road >= 3 ? 3 : road >= 1 ? 2 : 1,
+        snowNight >= 0.1 && left >= 0.3 ? `${snowNight.toFixed(1)}" of new snow overnight, on top of snow left from the day before`
+        : snowNight >= 0.1 ? `${snowNight < 1 ? 'a dusting to ' + snowNight.toFixed(1) + '"' : snowNight.toFixed(1) + '"'} of snow overnight`
+        : `snow from the day before may still be on untreated roads`]);
+      if (busRate >= 0.25) parts.push([busRate >= 1 ? 4 : busRate >= 0.5 ? 3 : 2, `still snowing ${busRate >= 0.5 ? 'hard' : 'steadily'} at bus time (about ${busRate.toFixed(1)}" an hour)`]);
+      else if (busRate >= 0.05) parts.push([1, 'light snow falling at bus time']);
+      if (ice >= 0.01) parts.push([ice >= 0.15 ? 4 : ice >= 0.05 ? 3 : 2, `freezing rain: about ${ice.toFixed(2)}" of ice`]);
+      if (rainBefore >= 0.05 && busT <= 31 && ice < 0.01) parts.push([2, `rain earlier, then ${Math.round(busT)}°F by morning: watch for black ice`]);
+      if (wc <= 10) parts.push([wc <= -25 ? 4 : wc <= -15 ? 3 : wc <= -5 ? 2 : 1, `wind chill ${Math.round(wc)}°F at the bus stop`]);
+      if (fog) parts.push([2, 'dense fog could cut visibility']);
+      if (rainBus >= 0.25) parts.push([rainBus >= 0.4 ? 2 : 1, `heavy rain at bus time (${rainBus.toFixed(2)}" an hour)`]);
+      let lvl = parts.length ? Math.max(...parts.map(p => p[0])) : 0;
+      if (parts.filter(p => p[0] >= 2).length >= 2 && lvl < 4) lvl++;
+      const per = TW_MODELS.map(m => [m, night.reduce((s, r) => s + ((r.msn || {})[m] || 0), 0)]).filter(x => night.some(r => r.msn && r.msn[x[0]] != null));
+      const lo = per.length ? Math.min(...per.map(x => x[1])) : null, hi = per.length ? Math.max(...per.map(x => x[1])) : null;
+      out.push({key: k, lvl, reasons: parts.sort((a, b) => b[0] - a[0]).map(p => p[1]), spread: hi != null && hi - lo >= 1 ? [lo, hi] : null, busT: Math.round(busT), wc: Math.round(wc)});
+    });
+    return out;
+  }
+  function renderSchool(box, H, opt) {
+    if (!box) return;
+    const all = schoolImpact(H, opt.nwsHourly, opt.tz), dists = opt.districts || null, today = new Date().toLocaleDateString('en-CA', {timeZone: opt.tz});
+    const dl = k => new Date(k + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC'});
+    const shown = all.filter(x => dists ? dists.some(d => schoolDay(d, x.key)) : !isWeekend(x.key)).slice(0, 5);
+    const cards = shown.map(x => { const [nm, col] = IMPACT[x.lvl], wd = dl(x.key).split(',')[0];
+      const who = dists ? dists.map(d => schoolDay(d, x.key) ? `${d.short}: school day${d.notes[x.key] ? ` (${d.notes[x.key]})` : ''}` : `${d.short}: no school`).join(' · ') : '';
+      return `<div class="stat" style="border-left:4px solid ${col}">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline"><b style="font-size:16px">${dl(x.key)}</b>
+          <span style="font-weight:700;color:${col}">${nm} impact</span></div>
+        <div style="margin-top:6px;font-size:14px;line-height:1.5">${x.reasons.length ? x.reasons.map(r => `• ${esc(r[0].toUpperCase() + r.slice(1))}`).join('<br>') : `• Bus-time weather looks fine: about ${x.busT}°F${x.wc < x.busT - 3 ? ` (wind chill ${x.wc}°F)` : ''}, no snow or ice.`}
+          ${x.spread ? `<br><span class="muted">• The models disagree on overnight snow: ${x.spread[0].toFixed(1)}" to ${x.spread[1].toFixed(1)}".</span>` : ''}</div>
+        ${who ? `<div class="muted" style="font-size:12px;margin-top:6px">${esc(who)}</div>` : ''}</div>`; }).join('');
+    let breakNote = '';
+    if (dists) { const md = k => new Date(k + 'T12:00:00Z').toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'});
+      const notes = dists.map(d => { if (today < d.year[0] || today > d.year[1]) return `${d.short}: school's out until ${md(d.year[0])}.`;
+        // the next break of 4+ days starting within the next 10 days
+        for (let i = 0, t = new Date(today + 'T12:00:00Z'); i < 10; i++) { t.setUTCDate(t.getUTCDate() + 1); const k = t.toISOString().slice(0, 10);
+          if (isWeekend(k) || schoolDay(d, k)) continue; const back = nextSchoolDay(d, k), gap = (new Date(back) - new Date(k)) / 864e5;
+          if (gap >= 4) return `${d.short}: no school ${md(k)}–${md(new Date(new Date(back + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10))}, back ${dl(back)}.`; }
+        return ''; }).filter(Boolean);
+      if (notes.length) breakNote = `<div class="stat muted" style="margin-top:10px">🗓️ ${notes.map(esc).join(' ')}</div>`; }
+    const worst = shown.reduce((a, x) => x.lvl > (a ? a.lvl : -1) ? x : a, null);
+    box.innerHTML = `<div class="muted" style="margin-bottom:10px">How rough the weather will be at bus time (6–8 AM) on each school day${dists ? ' for Olathe and Gardner Edgerton' : ''}: snow, ice, fog and cold.
+        This rates conditions only. Whether school opens is always the district's call.</div>
+      ${worst && worst.lvl >= 2 ? `<div style="font-size:16px;margin-bottom:10px"><b style="color:${IMPACT[worst.lvl][1]}">${IMPACT[worst.lvl][0]} impact ${dl(worst.key).split(',')[0]}</b>: ${esc(worst.reasons.slice(0, 2).join(', '))}.</div>` : ''}
+      ${shown.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">${cards}</div>`
+        : `<div class="stat">No school days in the forecast window${dists ? '' : ' (weekdays)'}.</div>`}
+      ${breakNote}
+      <div class="muted" style="font-size:12px;margin-top:8px">${dists ? `School days follow the 2026–27 calendars from <a href="${DISTRICTS[0].url}" target="_blank" rel="noopener" style="color:#74c0fc">Olathe</a> and <a href="${DISTRICTS[1].url}" target="_blank" rel="noopener" style="color:#74c0fc">Gardner Edgerton</a>; check them for changes.` : `We don't know this area's school calendar, so all weekdays are shown.`}
+        Levels: Low = minor (cold or a dusting), Moderate = slick spots or fog, High = snow-covered or icy roads, Extreme = heavy snow, significant ice or dangerous cold.</div>`;
+  }
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
   const lbCity = (p, d, acc) => { try { if (acc) renderLeaderboard($('uLb'), cityLbDays(acc, d.tz), {place: p.name, station: d.now.station, weekOnly: true,
       note: 'Rebuilt from the last week of archived model forecasts.'}); else { const b = $('uLb'); if (b) b.innerHTML = '<div class="muted">The leaderboard needs the accuracy check above.</div>'; } }
     catch (e) { const b = $('uLb'); if (b) b.innerHTML = `<div class="muted">Couldn't build the leaderboard (${esc(e.message)}).</div>`; } };
-  const twCity = (p, d, acc) => { lbCity(p, d, acc); try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf'), planBox: $('uPl'), nwsHourly: d.hourly, lat: +p.lat, lon: +p.lon}); }
+  const twCity = (p, d, acc) => { lbCity(p, d, acc); try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf'), planBox: $('uPl'), nwsHourly: d.hourly, lat: +p.lat, lon: +p.lon, schoolBox: $('uSc')}); }
     catch (e) { const b = $('uTw'); if (b) b.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}).</div>`; } };
   const retryLink = (box, msg, fn) => { const b = $(box); if (!b) return;
     b.innerHTML = `<div class="muted">${msg} <a href="#" style="color:#74c0fc">Try again</a></div>`; b.querySelector('a').onclick = e => { e.preventDefault(); fn(); }; };
