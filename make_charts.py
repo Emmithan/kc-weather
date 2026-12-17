@@ -439,6 +439,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="hrTable"></table></div>
 </section>
 
+<section class="card c12"><h2>Timberwolf forecast: Olathe</h2><div id="twKC"></div></section>
+
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
 <div class="simbar"><span class="muted">Model</span> <span id="simModels"></span></div>
 <div class="simbar"><span class="muted">Map</span> <span id="simLayers"></span></div>
@@ -532,6 +534,7 @@ const ALERTS = __ALERTS__;
 const SIM = __SIM__;
 const SIMLEG = __SIMLEG__;
 const SURFVER = __SURFVER__;
+const TWREC = __TWREC__;
 
 // ---- temperature units (balloon / upper-air numbers are stored in °C)
 const UNIT = (() => { try { return localStorage.getItem('tw_units') || 'C'; } catch (e) { return 'C'; } })();
@@ -840,7 +843,8 @@ const alertUnits = t => !isF || !t ? t : t
     for (const [mn, ids] of Object.entries(MODEL_TRY)) {
       for (const id of (known[mn] ? [known[mn]] : ids)) {
         const u = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&timezone=auto&forecast_days=7` +
-          '&temperature_unit=fahrenheit&precipitation_unit=inch&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum&hourly=temperature_2m';
+          '&temperature_unit=fahrenheit&precipitation_unit=inch&wind_speed_unit=mph&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum' +
+          '&hourly=temperature_2m,dew_point_2m,precipitation,snowfall,wind_speed_10m,cloud_cover';
         try { const r = await tfetch(u); if (!r.ok) continue; const j = await r.json(); if (!j.daily) continue;
           out[mn] = j; known[mn] = id; break; } catch (e) { /* try next name */ }
       }
@@ -932,6 +936,7 @@ const alertUnits = t => !isF || !t ? t : t
         <div id="uHrStrip" style="display:flex;gap:4px;overflow-x:auto;padding-bottom:8px"></div>
         <div class="chart" style="height:320px;margin-top:8px"><canvas id="uHrChart"></canvas></div>
         <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="uHrTable"></table></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Timberwolf forecast: ${p.name}</h2><div id="uTw"><div class="muted">Building the Timberwolf forecast…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
         <div class="chart" style="height:280px"><canvas id="uModelChart"></canvas></div>
@@ -1377,17 +1382,163 @@ const alertUnits = t => !isF || !t ? t : t
     } else $('sVerify').innerHTML = '<tr><td class="muted">No balloon comparison available right now.</td></tr>';
   }
 
+  // ---------- Timberwolf forecast: accuracy-weighted, bias-corrected blend of HRRR, GFS and ECMWF ----------
+  // Each model is corrected for how it has been running lately at the nearest airport (its average miss, shrunk
+  // toward zero when there's little data), then weighted by 1 / (recent average miss² + 0.25) for that lead day.
+  const TW_MODELS = ['HRRR', 'GFS', 'ECMWF'];
+  const twShrink = st => st && st.n >= 12 && isFinite(st.bias) ? st.bias * st.n / (st.n + 24) : 0;
+  function twWeights(stats, avail, key) {
+    const w = {}, known = avail.filter(m => stats[m] && stats[m][key] && stats[m][key].n >= 12 && isFinite(stats[m][key].mae));
+    known.forEach(m => w[m] = 1 / (stats[m][key].mae ** 2 + 0.25));
+    const fill = known.length ? known.reduce((a, m) => a + w[m], 0) / known.length : 1;
+    avail.forEach(m => { if (w[m] == null) w[m] = fill; });
+    const tot = avail.reduce((a, m) => a + w[m], 0) || 1; avail.forEach(m => w[m] /= tot); return w;
+  }
+  function twBlend(models, stats, nowMs) {
+    const rows = {};
+    for (const [mn, j] of Object.entries(models || {})) { if (!TW_MODELS.includes(mn) || !j || !j.hourly) continue;
+      const H = j.hourly, off = (j.utc_offset_seconds || 0) * 1000;
+      H.time.forEach((t, i) => { const ms = Date.parse(t + 'Z') - off; if (ms < nowMs - 3600e3 || H.temperature_2m[i] == null) return;
+        (rows[ms] = rows[ms] || {})[mn] = {t: H.temperature_2m[i], td: (H.dew_point_2m || [])[i], p: (H.precipitation || [])[i], sn: (H.snowfall || [])[i],
+          w: (H.wind_speed_10m || [])[i], cc: (H.cloud_cover || [])[i]}; }); }
+    return Object.keys(rows).map(Number).sort((a, b) => a - b).map(ms => {
+      const r = rows[ms], avail = Object.keys(r), L = Math.min(3, Math.max(1, Math.ceil((ms - nowMs) / 864e5))), w = twWeights(stats, avail, 't' + L);
+      const corr = avail.map(m => r[m].t - twShrink((stats[m] || {})['t' + L]));
+      const sum = (fn, mods = avail) => { let s = 0, W = 0; mods.forEach(m => { const v = fn(m); if (v == null || !isFinite(v)) return; s += w[m] * v; W += w[m]; }); return W ? s / W : null; };
+      return {ms, L, n: avail.length, w,
+        t: sum(m => r[m].t - twShrink((stats[m] || {})['t' + L])),
+        td: sum(m => r[m].td == null ? null : r[m].td - twShrink((stats[m] || {}).td1)),
+        wind: sum(m => r[m].w == null ? null : Math.max(0, r[m].w - twShrink((stats[m] || {}).w1))),
+        p: sum(m => r[m].p), sn: sum(m => r[m].sn), cc: sum(m => r[m].cc),
+        wet: sum(m => r[m].p == null ? null : (r[m].p >= 0.01 ? 1 : 0)),
+        lo: Math.min(...corr), hi: Math.max(...corr)};
+    });
+  }
+  // daily highs (7 AM–7 PM) and the overnight low after each day (6 PM–9 AM), like NWS
+  function twDaily(H, tz, days = 7) {
+    const parts = ms => { const s = new Date(ms).toLocaleString('en-CA', {timeZone: tz, hour12: false}); return {d: s.slice(0, 10), h: +s.slice(12, 14) % 24}; };
+    const by = {}; H.forEach(r => { const q = parts(r.ms); (by[q.d] = by[q.d] || []).push({...r, h: q.h}); });
+    const keys = Object.keys(by).sort(), out = [];
+    keys.forEach((k, i) => { const day = by[k], next = by[keys[i + 1]] || [];
+      const dayH = day.filter(r => r.h >= 7 && r.h <= 19), night = day.filter(r => r.h >= 18).concat(next.filter(r => r.h <= 9));
+      const hi = dayH.length >= 8 ? Math.max(...dayH.map(r => r.t)) : null, lo = night.length >= 10 ? Math.min(...night.map(r => r.t)) : null;
+      const pm = day.map(r => r.p || 0).reduce((a, b) => a + b, 0), sn = day.map(r => r.sn || 0).reduce((a, b) => a + b, 0);
+      const agree = day.length ? Math.max(...day.map(r => r.wet ?? 0)) : 0, cc = day.length ? day.reduce((a, r) => a + (r.cc ?? 50), 0) / day.length : 50;
+      const spread = dayH.length ? Math.max(...dayH.map(r => r.hi)) - Math.min(...dayH.map(r => r.lo)) : null;
+      if (hi != null || lo != null) out.push({key: k, hi, lo, p: pm, sn, agree, cc, n: Math.max(...day.map(r => r.n)), spread: dayH.length ? Math.max(...dayH.map(r => r.hi - r.lo)) : null});
+    });
+    return out.slice(0, days);
+  }
+  // honest check: blend the 1-day-ahead forecasts of the last week using only what was known before each day
+  function twBacktest(acc, tz) {
+    if (!acc || !acc.models) return null;
+    const hours = {};   // utc hour -> {obs, m:{mn:fcstF}}
+    for (const [mn, h] of Object.entries(acc.models)) { if (!TW_MODELS.includes(mn)) continue;
+      h.time.forEach((t, i) => { const o = acc.obs[t.slice(0, 13)], f = (h.temperature_2m_previous_day1 || [])[i]; if (!o || f == null || Date.parse(t + 'Z') > Date.now()) return;
+        const e = hours[t] = hours[t] || {obs: o.t * 9 / 5 + 32, m: {}}; e.m[mn] = f * 9 / 5 + 32; }); }
+    const keys = Object.keys(hours).sort(), day = t => new Date(Date.parse(t + 'Z')).toLocaleDateString('en-CA', {timeZone: tz});
+    const days = [...new Set(keys.map(day))], err = {blend: []};
+    days.forEach((d, di) => {
+      const past = keys.filter(t => days.indexOf(day(t)) < di), stats = {};
+      TW_MODELS.forEach(m => { const e = past.filter(t => hours[t].m[m] != null).map(t => hours[t].m[m] - hours[t].obs);
+        if (e.length) stats[m] = {t1: {n: e.length, bias: e.reduce((a, b) => a + b, 0) / e.length, mae: e.reduce((a, b) => a + Math.abs(b), 0) / e.length}}; });
+      keys.filter(t => day(t) === d).forEach(t => { const hh = hours[t], avail = Object.keys(hh.m); if (avail.length < 2) return;
+        const w = twWeights(stats, avail, 't1'); let b = 0; avail.forEach(m => b += w[m] * (hh.m[m] - twShrink((stats[m] || {}).t1)));
+        err.blend.push(Math.abs(b - hh.obs)); avail.forEach(m => (err[m] = err[m] || []).push(Math.abs(hh.m[m] - hh.obs))); });
+    });
+    const mae = a => a && a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    const res = {n: err.blend.length, blend: mae(err.blend)}; TW_MODELS.forEach(m => res[m] = mae(err[m])); return res.n >= 24 ? res : null;
+  }
+  const twIcon = r => { const sn = r.sn >= 0.1, wet = r.agree >= 0.5 && r.p >= 0.02;
+    return icon(wet ? (sn && r.p < r.sn / 6 ? 'Snow' : sn ? 'Rain and Snow' : 'Rain') : r.cc > 75 ? 'Cloudy' : r.cc > 35 ? 'Partly Cloudy' : 'Sunny', true); };
+  let twChart = {};
+  function renderTimberwolf(box, opt) {
+    // opt: {name, tz, models, acc, nws (periods), nowMs, chartId, record (scored rows, Olathe only)}
+    if (!box) return;
+    const stats = opt.acc ? scoreAccuracy(opt.acc) : {}, H = twBlend(opt.models, stats, opt.nowMs || Date.now());
+    if (H.length < 24) { box.innerHTML = '<div class="muted">Not enough model data to build the Timberwolf forecast right now.</div>'; return; }
+    const days = twDaily(H, opt.tz), bt = twBacktest(opt.acc, opt.tz), f0 = v => v == null || !isFinite(v) ? '–' : Math.round(v), f1 = v => v == null || !isFinite(v) ? '–' : v.toFixed(1);
+    const dl = k => { const d = new Date(k + 'T12:00:00Z'); return {w: d.toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'}), md: d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'})}; };
+    const nwsFor = k => { const ps = opt.nws || []; const dk = iso => new Date(iso).toLocaleDateString('en-CA', {timeZone: opt.tz});
+      const d = ps.find(q => q.is_day && dk(q.start) === k), n = ps.find(q => !q.is_day && dk(q.start) === k); return {hi: d ? d.temp_f : null, lo: n ? n.temp_f : null}; };
+    const s1 = TW_MODELS.filter(m => stats[m] && stats[m].t1), w1 = twWeights(stats, TW_MODELS.filter(m => (opt.models || {})[m]), 't1');
+    const why = TW_MODELS.filter(m => (opt.models || {})[m]).map(m => { const st = (stats[m] || {}).t1, b = twShrink(st);
+      return `<tr><td style="color:${MCOL[m]};font-weight:700">${m}</td><td>${Math.round(w1[m] * 100)}%</td>` +
+        ['t2', 't3'].map(k => { const ws = twWeights(stats, TW_MODELS.filter(x => (opt.models || {})[x] && (x !== 'HRRR' || k === 't2')), k); return `<td>${ws[m] == null ? '–' : Math.round(ws[m] * 100) + '%'}</td>`; }).join('') +
+        `<td>${st ? f1(st.mae) + '°F' : '<span class="muted">no data yet</span>'}</td><td>${Math.abs(b) < 0.3 ? '<span class="muted">none needed</span>' : `${b > 0 ? '−' : '+'}${f1(Math.abs(b))}°F <span class="muted">(runs ${b > 0 ? 'warm' : 'cold'})</span>`}</td></tr>`; }).join('');
+    const best = bt ? TW_MODELS.filter(m => bt[m] != null).sort((a, b) => bt[a] - bt[b])[0] : null;
+    const btLine = bt ? (bt.blend <= bt[best] + 0.05
+      ? `Over the last week, a day ahead, this blend missed the real temperature by <b>${f1(bt.blend)}°F</b> on average, vs. ${f1(bt[best])}°F for the best single model (${best})${TW_MODELS.filter(m => bt[m] != null && m !== best).map(m => `, ${f1(bt[m])}°F ${m}`).join('')}.`
+      : `Over the last week, a day ahead, this blend missed by <b>${f1(bt.blend)}°F</b> on average; ${best} alone did a bit better (${f1(bt[best])}°F). The weights adjust as the scores change.`) : '';
+    const rec = (opt.record || []).filter(r => r.obs != null && r.tw != null && r.nws != null && r.lead === 1);
+    let recLine = '';
+    if (opt.record) {
+      if (rec.length) { const tw = rec.reduce((a, r) => a + Math.abs(r.tw - r.obs), 0) / rec.length, nw = rec.reduce((a, r) => a + Math.abs(r.nws - r.obs), 0) / rec.length;
+        const wins = rec.filter(r => Math.abs(r.tw - r.obs) < Math.abs(r.nws - r.obs)).length, ties = rec.filter(r => Math.abs(r.tw - r.obs) === Math.abs(r.nws - r.obs)).length;
+        recLine = `<div class="stat" style="margin-top:12px"><b>Timberwolf vs. the National Weather Service</b> (highs and lows forecast a day ahead, checked against the Olathe airport):
+          Timberwolf was closer <b>${wins}</b> time${wins === 1 ? '' : 's'}, NWS <b>${rec.length - wins - ties}</b>${ties ? `, tied ${ties}` : ''}.
+          Average miss: Timberwolf <b>${f1(tw)}°F</b>, NWS <b>${f1(nw)}°F</b> <span class="muted">(${rec.length} checks since ${dl(rec[0].target).md})</span></div>`; }
+      else recLine = `<div class="stat muted" style="margin-top:12px">Timberwolf vs. the National Weather Service: both forecasts are saved every afternoon and scored against the Olathe airport once each day is over. The first results appear after the first full day.</div>`;
+    }
+    const cid = opt.chartId;
+    box.innerHTML = `<div class="muted" style="margin-bottom:10px">Our own forecast for ${opt.name}: HRRR, GFS and ECMWF blended together, each corrected for how it has been running lately at ${opt.station || 'the nearest airport'} and weighted by how accurate it has been. NWS shown underneath for comparison.</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px">${days.map(d => { const n = nwsFor(d.key), l = dl(d.key);
+        return `<div class="day" style="cursor:default"><div style="font-weight:700">${l.w}</div><div class="muted" style="font-size:12px">${l.md}</div><div class="ic">${twIcon(d)}</div>
+          <div><span class="hi">${f0(d.hi)}°</span> <span class="lo">${f0(d.lo)}°</span></div>
+          <div class="pop" style="min-height:18px">${d.agree >= 0.34 && d.p >= 0.01 ? `${d.sn >= 0.1 ? '❄ ' + f1(d.sn) + '"' : '💧 ' + d.p.toFixed(2) + '"'} · ${Math.round(d.agree * d.n)}/${d.n} models` : '<span class="muted">dry</span>'}</div>
+          <div class="sm" style="min-height:0;margin-top:4px">NWS ${f0(n.hi)}° / ${f0(n.lo)}°</div></div>`; }).join('')}</div>
+      <div class="chart" style="height:260px;margin-top:14px"><canvas id="${cid}"></canvas></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">Line = Timberwolf temperature; shaded band = the range of the corrected models (narrow = they agree).</div>
+      ${btLine ? `<div style="margin-top:12px">${btLine}</div>` : ''}
+      ${recLine}
+      <details style="margin-top:12px"><summary style="cursor:pointer;color:#ffb347">How the blend is built right now</summary>
+        <div style="overflow-x:auto;margin-top:8px"><table><tr><th>Model</th><th>Weight, 1 day</th><th>2 days</th><th>3+ days</th><th>Recent miss (1 day)</th><th>Correction</th></tr>${why}</table></div>
+        <div class="muted" style="font-size:12px;margin-top:6px">Weights come from each model's average temperature miss over the last 7 days (bigger miss = less say). Corrections remove each model's recent warm or cold lean, scaled down when there's little data. HRRR only reaches 2 days ahead.</div></details>`;
+    if (twChart[cid]) twChart[cid].destroy();
+    const lbl = H.map(r => new Date(r.ms).toLocaleString('en-US', {timeZone: opt.tz, weekday: 'short', hour: 'numeric'}));
+    twChart[cid] = new Chart(document.getElementById(cid), {type: 'line', data: {labels: lbl, datasets: [
+      {label: 'Model range (high)', data: H.map(r => r.hi), borderWidth: 0, pointRadius: 0, backgroundColor: 'rgba(255,179,71,.18)', fill: '+1'},
+      {label: 'Model range (low)', data: H.map(r => r.lo), borderWidth: 0, pointRadius: 0},
+      {label: 'Timberwolf temp (°F)', data: H.map(r => r.t), borderColor: '#ffb347', borderWidth: 2.4, pointRadius: 0, tension: .3},
+      {label: 'Timberwolf dew point (°F)', data: H.map(r => r.td), borderColor: '#51cf66', borderWidth: 1.4, pointRadius: 0, tension: .3, borderDash: [5, 4]}]},
+      options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
+        plugins: {legend: {position: 'bottom', labels: {filter: i => !i.text.startsWith('Model range')}}, tooltip: {filter: i => !i.dataset.label.startsWith('Model range')}},
+        scales: {x: {ticks: {maxTicksLimit: 14}}, y: {title: {display: true, text: '°F'}}}}});
+  }
+  // Olathe & Gardner page: same engine, nearest airport KOJC, plus the saved Timberwolf-vs-NWS record
+  (() => {
+    const box = document.getElementById('twKC'); if (!box) return;
+    const P0 = {id: 'kc', lat: 38.8814, lon: -94.8191, name: 'Olathe'};
+    let started = false;
+    const go = async force => {
+      box.innerHTML = '<div class="muted">Building the Timberwolf forecast…</div>';
+      try {
+        const ck = 'tw_twkc', c = LS(ck);
+        const models = !force && c && Date.now() - c.t < 30 * 60e3 ? c.d : await modelData(P0.lat, P0.lon);
+        if (!c || force || Date.now() - c.t >= 30 * 60e3) LS(ck, {t: Date.now(), d: models});
+        let acc = null; try { acc = await loadAccuracy(P0, 'KOJC', force); } catch (e) { }
+        renderTimberwolf(box, {name: 'Olathe', station: 'KOJC (Olathe)', tz: 'America/Chicago', models, acc, nws: (NWS.Olathe || {}).periods, chartId: 'twChartKC', record: TWREC});
+      } catch (e) { box.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}). <a href="#" style="color:#74c0fc">Try again</a></div>`;
+        box.querySelector('a').onclick = ev => { ev.preventDefault(); go(true); }; }
+    };
+    const start = () => { if (!started) { started = true; go(false); } };
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); start(); } }, {rootMargin: '800px'}); io.observe(box); }
+    else start();
+  })();
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
+  const twCity = (p, d, acc) => { try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU'}); }
+    catch (e) { const b = $('uTw'); if (b) b.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}).</div>`; } };
   const retryLink = (box, msg, fn) => { const b = $(box); if (!b) return;
     b.innerHTML = `<div class="muted">${msg} <a href="#" style="color:#74c0fc">Try again</a></div>`; b.querySelector('a').onclick = e => { e.preventDefault(); fn(); }; };
   function runAccuracy(p, d, force, gen) {
     const b = $('uAcc'); if (b) b.innerHTML = `<div class="muted">Checking the last 7 days of forecasts against ${d.now.station}…</div>`;
     const slow = setTimeout(() => { const x = $('uAcc'); if (gen === showGen && x && !x.querySelector('table'))
       x.innerHTML = `<div class="muted">Still working: the weather service is slow right now. This usually finishes within a minute.</div>`; }, 12000);
-    loadAccuracy(p, d.now.station, force).then(a => { if (gen === showGen) renderAccuracy(p, a, d.tz); })
-      .catch(e => { if (gen === showGen) retryLink('uAcc', `Couldn't load the accuracy check (${e.message}).`, () => runAccuracy(p, d, true, gen)); })
+    loadAccuracy(p, d.now.station, force).then(a => { if (gen !== showGen) return; renderAccuracy(p, a, d.tz); twCity(p, d, a); })
+      .catch(e => { if (gen === showGen) { retryLink('uAcc', `Couldn't load the accuracy check (${e.message}).`, () => runAccuracy(p, d, true, gen)); twCity(p, d, null); } })
       .finally(() => clearTimeout(slow));
   }
   function runSoundings(p, d, force, gen) {
@@ -1399,7 +1550,7 @@ const alertUnits = t => !isF || !t ? t : t
     area.style.display = 'block'; kcSections().forEach(s => s.style.display = 'none');
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
     try { const d = await loadPlace(p, force); if (gen !== showGen) return; render(p, d);
-      if (d.now) runAccuracy(p, d, force, gen);
+      if (d.now) runAccuracy(p, d, force, gen); else twCity(p, d, null);
       runSoundings(p, d, force, gen); }
     catch (e) { if (gen !== showGen) return; area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
       $('uRetry').onclick = ev => { ev.preventDefault(); show(p, true); }; }
@@ -1760,6 +1911,19 @@ def sim_legend() -> dict:
         return {}
 
 
+def load_twrec(data: Path) -> list:
+    """Saved Timberwolf vs NWS forecasts for Olathe (see tw_forecast.py), newest 120 scored rows."""
+    path = data / "tw_forecasts.csv"
+    if not path.exists():
+        return []
+    try:
+        df = pd.read_csv(path).sort_values(["target", "kind"])
+        df = df.replace({np.nan: None})
+        return df.tail(400).to_dict("records")
+    except Exception:
+        return []
+
+
 def load_outlook(data: Path) -> dict:
     """Newest outlook file per model."""
     out = {}
@@ -1809,6 +1973,7 @@ def build_dashboard(data: Path, stamps: list[str]):
             .replace("__SIM__", json.dumps(layman.load(data / "sim", "index.json")))
             .replace("__SIMLEG__", json.dumps(sim_legend()))
             .replace("__SURFVER__", json.dumps(records(sv)))
+            .replace("__TWREC__", json.dumps(load_twrec(data)))
             .replace("__UPDATED__", f"{now:%b} {now.day}, {hour}:{now:%M} {'AM' if now.hour < 12 else 'PM'}"))
     (data / "dashboard.html").write_text(html, encoding="utf-8")
     (data / "index.html").write_text(html, encoding="utf-8")  # so http://<laptop>:8000/ opens it directly

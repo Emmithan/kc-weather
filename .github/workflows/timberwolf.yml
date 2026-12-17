@@ -87,6 +87,7 @@ jobs:
             run simulate.py
           fi
           run alerts.py
+          run tw_forecast.py
           run make_charts.py
           run publish.py --out _site
           run notify_update.py --kind "$K" --log run.log
