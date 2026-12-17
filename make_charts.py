@@ -1019,8 +1019,10 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
   const interpLogP = (ps, v, x) => { for (let i = 1; i < ps.length; i++) if (ps[i] <= x && ps[i - 1] >= x) { const f = Math.log(ps[i - 1] / x) / Math.log(ps[i - 1] / ps[i]); return v[i - 1] + f * (v[i] - v[i - 1]); } return null; };
 
   function analyze(prof) {   // prof: [{p, z, t, td, wd, ws(kt)}] surface first, pressure decreasing
-    const P = prof.filter(r => r.t != null && r.td != null && r.p != null && r.z != null);
-    if (P.length < 5) return {};
+    const blank = {l850: {}, l700: {}, l500: {}, n: 0};
+    if (!prof || !prof.length) return blank;
+    const P = prof.filter(r => r && r.t != null && r.td != null && r.p != null && r.z != null && isFinite(r.t) && isFinite(r.td));
+    if (P.length < 5) return Object.assign(blank, {n: P.length});
     const ps = P.map(r => r.p), te = P.map(r => r.t), td = P.map(r => r.td), z0 = P[0].z, h = P.map(r => r.z - z0), o = {};
     const sb = parcelPath(ps, ps[0], te[0], td[0]); Object.assign(o, (c => ({sbcape: c.cape, sbcin: c.cin}))(capeCin(ps, te, sb.path)));
     o.sb_lcl_m = Math.round(interpLogP(ps, h, sb.lcl.p) ?? 0);
@@ -1075,7 +1077,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     const at = pp => ({t: interpLogP(ps, te, pp), td: interpLogP(ps, td, pp), z: interpLogP(ps, P.map(r => r.z), pp)});
     o.l850 = at(850); o.l700 = at(700); o.l500 = at(500);
     const w250 = W.find(r => Math.abs(r.p - 250) < 1); o.wind250 = w250 ? w250.ws : null;
-    o.tw = tw; o.parcel = sb.path;
+    o.tw = tw; o.parcel = sb.path; o.n = P.length; o.used = P;
     return o;
   }
 
@@ -1088,7 +1090,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
         if (!r.ok) continue; const j = await r.json(), pr = ((j.profiles || [])[0] || {}).profile || [];
         const prof = pr.filter(q => q.pres != null && q.hght != null).map(q => ({p: q.pres, z: q.hght, t: q.tmpc, td: q.dwpc, wd: q.drct, ws: q.sknt}))
           .sort((a, b) => b.p - a.p).filter((q, i, a) => i === 0 || q.p < a[i - 1].p);
-        const first = prof.findIndex(q => q.t != null); if (first < 0 || prof.length < 10) continue;
+        const first = prof.findIndex(q => q.t != null); if (first < 0 || prof.filter(q => q.t != null && q.td != null).length < 10) continue;
         return {valid: t.toISOString(), prof: prof.slice(first)}; } catch (e) { }
     }
     return null;
@@ -1112,23 +1114,28 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     if (i < 0 || best > 2 * 3600e3 || H.temperature_2m[i] == null) return null;
     const ps = H.surface_pressure[i], z0 = j.elevation || 0;
     const prof = [{p: ps, z: z0, t: H.temperature_2m[i], td: H.dew_point_2m[i], wd: H.wind_direction_10m[i], ws: H.wind_speed_10m[i]}];
-    LEVELS.forEach(L => { const t = H[`temperature_${L}hPa`][i], rh = H[`relative_humidity_${L}hPa`][i], z = H[`geopotential_height_${L}hPa`][i];
+    const g = (k, L) => (H[`${k}_${L}hPa`] || [])[i] ?? null;
+    LEVELS.forEach(L => { const t = g('temperature', L), rh = g('relative_humidity', L), z = g('geopotential_height', L);
       if (L >= ps - 2 || t == null || z == null || z <= z0) return;
-      prof.push({p: L, z, t, td: rh == null ? null : Math.min(t, tdFromRh(t, rh)), wd: H[`wind_direction_${L}hPa`][i], ws: H[`wind_speed_${L}hPa`][i]}); });
+      prof.push({p: L, z, t, td: rh == null ? null : Math.min(t, tdFromRh(t, rh)), wd: g('wind_direction', L), ws: g('wind_speed', L)}); });
+    if (prof.filter(r => r.t != null && r.td != null).length < 5) return null;
     return {valid: new Date(Date.parse(H.time[i] + 'Z')).toISOString(), prof};
   }
   async function loadSoundings(p, force) {
-    const ck = 'tw_snd_' + p.id, c = LS(ck);
+    const ck = 'tw_snd2_' + p.id, c = LS(ck);
     if (!force && c && Date.now() - c.t < 30 * 60e3) return c.d;
     const sites = nearestRaob(p.lat, p.lon);
     let site = sites[0], b = await balloon(site);
-    if (!b) { site = sites[1]; b = await balloon(site); }
+    if (!b) { site = sites[1]; b = await balloon(site); if (!b) site = sites[0]; }
     const [here, atSite] = await Promise.all([modelProfiles(p.lat, p.lon, 0), b ? modelProfiles(site.lat, site.lon, 2) : Promise.resolve({})]);
     // keep only what we draw: profiles at a few times (keeps the saved copy small)
     const steps = [0, 3, 6, 9, 12, 18, 24, 30, 36, 42, 48], now = Math.floor(Date.now() / 3600e3) * 3600e3, models = {}, verify = {};
     for (const [mn, j] of Object.entries(here)) models[mn] = steps.map(s => profileAt(j, new Date(now + s * 3600e3).toISOString())).filter(Boolean);
     if (b) for (const [mn, j] of Object.entries(atSite)) { const pr = profileAt(j, b.valid); if (pr) verify[mn] = pr; }
-    const d = {site, balloon: b, models, verify};
+    const notes = [];
+    Object.keys(MODEL_TRY).forEach(mn => { if (!here[mn]) notes.push(`${mn}: no upper-air data returned`); else if (!models[mn].length) notes.push(`${mn}: upper-air data came back empty`); });
+    if (!b) notes.push(`No balloon data from ${sites[0].id} or ${sites[1].id} in the last 2 days`);
+    const d = {site, balloon: b, models, verify, notes};
     LS(ck, {t: Date.now(), d}); return d;
   }
 
@@ -1192,6 +1199,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     let src = srcs[0].k, step = 0;
     box.innerHTML = `<div class="muted" style="margin-bottom:8px">Nearest weather balloon: <b>${s.site.name}</b> (${s.site.id}), ${Math.round(s.site.mi)} mi away${s.balloon ? `, launched for ${lt(s.balloon.valid)}` : ', no recent launch found'}.
         Model soundings are for ${p.name} itself.</div>
+      ${(s.notes || []).length ? `<div class="muted" style="font-size:12px;margin-bottom:8px">Data check: ${s.notes.join(' · ')}</div>` : ''}
       <div class="simbar"><span class="muted">Sounding</span> <span id="sSrc"></span> <select id="sTime"></select></div>
       <div class="simwrap" style="grid-template-columns:minmax(0,600px) minmax(260px,1fr)">
         <div><canvas id="sSkew" style="width:100%;border-radius:10px;border:1px solid var(--line)"></canvas>
@@ -1227,15 +1235,16 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
       ].map(([k, v, st]) => `<tr><td style="text-align:left">${k}</td><td${st}>${v}</td></tr>`).join('') +
         '<tr><td colspan="2" class="muted" style="font-size:11px;text-align:left">* Bourgouin method on the wet-bulb profile. Yellow / red = notable / significant.</td></tr>';
     };
-    draw();
+    try { draw(); } catch (e) { $('sParams').innerHTML = `<tr><td class="muted">Couldn't draw this sounding (${e.message}).</td></tr>`; }
     // verification table
-    if (s.balloon && Object.keys(s.verify).length) {
-      const ob = analyze(s.balloon.prof), rows = [['850 mb temp (°C)', x => x.l850.t, 1], ['850 mb dew pt (°C)', x => x.l850.td, 1], ['700 mb temp (°C)', x => x.l700.t, 1],
+    const ob0 = s.balloon ? analyze(s.balloon.prof) : null;
+    if (s.balloon && ob0.n >= 5 && Object.keys(s.verify).length) {
+      const ob = ob0, rows = [['850 mb temp (°C)', x => x.l850.t, 1], ['850 mb dew pt (°C)', x => x.l850.td, 1], ['700 mb temp (°C)', x => x.l700.t, 1],
         ['500 mb temp (°C)', x => x.l500.t, 1], ['500 mb height (m)', x => x.l500.z, 0], ['Precipitable water (in)', x => x.pw_in, 2], ['MUCAPE (J/kg)', x => x.mucape, 0],
         ['0–6 km shear (kt)', x => x.shear_0_6, 0]];
-      const ms = Object.keys(s.verify), an = Object.fromEntries(ms.map(m => [m, analyze(s.verify[m].prof)]));
+      const an = {}; Object.keys(s.verify).forEach(m => { try { const a = analyze(s.verify[m].prof); if (a.n >= 5) an[m] = a; } catch (e) { } }); const ms = Object.keys(an);
       $('sVerify').innerHTML = `<tr><th>Level</th><th>Balloon</th>${ms.map(m => `<th style="color:${MCOL[m]}">${m}</th>`).join('')}</tr>` + rows.map(([n, fn, d]) => {
-        const o = fn(ob); return `<tr><td style="text-align:left">${n}</td><td>${o == null ? '–' : o.toFixed(d)}</td>` + ms.map(m => { const v = fn(an[m]);
+        const o = (() => { try { const v = fn(ob); return v == null || !isFinite(v) ? null : v; } catch (e) { return null; } })(); return `<tr><td style="text-align:left">${n}</td><td>${o == null ? '–' : o.toFixed(d)}</td>` + ms.map(m => { let v = null; try { v = fn(an[m]); if (v != null && !isFinite(v)) v = null; } catch (e) { }
           if (v == null || o == null) return '<td>–</td>'; const e = v - o, big = Math.abs(e) >= (d === 0 && n.includes('height') ? 20 : d === 0 ? 300 : d === 2 ? 0.15 : 2);
           return `<td>${v.toFixed(d)} <span class="${e > 0 ? 'pos' : 'neg'}" style="font-size:11px${big ? ';font-weight:700' : ''}">(${e > 0 ? '+' : ''}${e.toFixed(d)})</span></td>`; }).join('') + '</tr>'; }).join('');
     } else $('sVerify').innerHTML = '<tr><td class="muted">No balloon comparison available right now.</td></tr>';
