@@ -78,6 +78,8 @@ jobs:
         run: |
           set +e
           K="${{ steps.kind.outputs.kind }}"
+          # an hourly run also catches up on a missed / canceled balloon or model run
+          if [ "$K" = hourly ]; then K=$(python catchup_check.py); echo "Run type after catch-up check: $K"; fi
           run() { echo "::group::$*"; python "$@" 2>&1 | tee -a run.log; echo "::endgroup::"; }
           if [ "$K" = balloon ]; then
             run sounding_collector.py --catchup 48 --models HRRR RAP RRFS GFS ECMWF --fxx 0 6 12 18 24 36 48

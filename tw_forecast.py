@@ -237,9 +237,12 @@ def backfill(df: pd.DataFrame, days: int = 32) -> pd.DataFrame:
     now = pd.Timestamp.now(tz="UTC")
     raw = {mn: hi_lo(ser) for mn, ser in arc.items()}
     rows = []
+    now_ct = datetime.now(CT)
     for (d, kind), o in sorted(real.items()):
         if d >= first_rec:
             continue
+        if now_ct < pd.Timestamp(d, tz=CT) + pd.Timedelta(hours=19 if kind == "high" else 33):
+            continue                       # that day (or night) isn't over yet
         day0 = pd.Timestamp(d, tz=CT)
         # Timberwolf as it would have been built: weights from the 7 days before this day only
         hist = frame[(frame.index < day0) & (frame.index >= day0 - pd.Timedelta(days=7))]
@@ -302,12 +305,12 @@ def main(argv=None):
             df[c] = "recorded" if c == "src" else None
     try:
         df = record(df, args.force)
-    except Exception as exc:
-        log.warning("Timberwolf: recording failed: %s", exc)
+    except Exception:
+        log.exception("Timberwolf: recording failed (full error below; it will retry next run)")
     try:
         df = backfill(df)
-    except Exception as exc:
-        log.warning("Timberwolf: backfill failed (will retry next run): %s", exc)
+    except Exception:
+        log.exception("Timberwolf: backfill failed (will retry next run)")
     df = score(df)
     df = df[cols].sort_values(["issued", "target", "kind"]).tail(4000)
     df.to_csv(args.out, index=False)
