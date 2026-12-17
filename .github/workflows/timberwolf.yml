@@ -7,7 +7,7 @@ on:
     - cron: "30 2 * * *"    # 8:30 PM CST  - balloon (00Z) + all models + outlook + simulation
     - cron: "30 19 * * *"   # 1:30 PM CST  - fresh model runs (outlook + simulation)
     - cron: "30 7 * * *"    # 1:30 AM CST  - fresh model runs
-    - cron: "5 * * * *"     # every hour   - alerts, current conditions, NWS forecast, site
+    - cron: "0 * * * *"     # every hour   - alerts, current conditions, NWS forecast, site
   workflow_dispatch:
     inputs:
       kind:
@@ -22,8 +22,10 @@ permissions:
   pages: write        # publish the website
   id-token: write
 
-concurrency:          # one run at a time; later ones wait their turn
-  group: timberwolf
+# Two lanes so the hourly update never waits behind (or gets bumped by) a long balloon/model run.
+# Each run merges its results into the newest saved data (save_merge.py), so the lanes don't overwrite each other.
+concurrency:
+  group: timberwolf-${{ (github.event.schedule == '0 * * * *' || inputs.kind == 'hourly') && 'light' || 'heavy' }}
   cancel-in-progress: false
 
 jobs:
@@ -42,7 +44,7 @@ jobs:
           case "${{ github.event.schedule }}" in
             "30 14 * * *"|"30 2 * * *") k=balloon ;;
             "30 19 * * *"|"30 7 * * *") k=models ;;
-            "5 * * * *") k=hourly ;;
+            "0 * * * *") k=hourly ;;
             *) k="${{ inputs.kind }}" ;;
           esac
           echo "kind=$k" >> "$GITHUB_OUTPUT"
@@ -80,6 +82,8 @@ jobs:
           K="${{ steps.kind.outputs.kind }}"
           # an hourly run also catches up on a missed / canceled balloon or model run
           if [ "$K" = hourly ]; then K=$(python catchup_check.py); echo "Run type after catch-up check: $K"; fi
+          if [ "$K" = balloon ] || [ "$K" = models ]; then LANE=heavy; else LANE=light; fi
+          echo "K=$K" >> "$GITHUB_ENV"; echo "LANE=$LANE" >> "$GITHUB_ENV"
           run() { echo "::group::$*"; python "$@" 2>&1 | tee -a run.log; echo "::endgroup::"; }
           if [ "$K" = balloon ]; then
             run sounding_collector.py --catchup 48 --models HRRR RAP RRFS GFS ECMWF --fxx 0 6 12 18 24 36 48
@@ -90,6 +94,8 @@ jobs:
           fi
           run alerts.py
           run tw_forecast.py
+          # light (hourly) runs pick up any balloon/model data a heavy run saved while this one was going
+          if [ "$LANE" = light ]; then run save_merge.py pull; fi
           run make_charts.py
           run publish.py --out _site
           run notify_update.py --kind "$K" --log run.log
@@ -98,18 +104,15 @@ jobs:
       - name: Save data (data branch)
         if: always()
         run: |
-          cd data
-          git checkout -q --orphan "save-${GITHUB_RUN_ID}"
-          git add -A
-          git -c user.name="Timberwolf Wx bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -qm "Data $(date -u +%Y-%m-%dT%H:%MZ) (${{ steps.kind.outputs.kind }})"
-          git push -q -f origin HEAD:data
-          echo "Saved $(du -sh . | cut -f1) of data"
+          python save_merge.py push "${LANE:-light}" "${GITHUB_RUN_ID}" "${K:-${{ steps.kind.outputs.kind }}}"
+          echo "Saved $(du -sh data | cut -f1) of data"
 
       - uses: actions/upload-pages-artifact@v3
+        continue-on-error: true
         with:
           path: _site
 
       - name: Publish website
         id: deploy
+        continue-on-error: true     # if the other lane is publishing at the same moment, the next run republishes
         uses: actions/deploy-pages@v4
