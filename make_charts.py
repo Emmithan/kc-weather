@@ -430,6 +430,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px" id="nowCards"></div>
 </section>
 
+<section class="card c12"><h2>Radar &amp; rain timing</h2><div id="rdKC"></div></section>
+
 <section class="card c12"><h2>7-day forecast</h2>
 <div style="margin-bottom:12px"><span id="fcBtns"></span> <span class="muted" id="fcMeta" style="margin-left:8px"></span></div>
 <div id="fcDays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px"></div>
@@ -818,9 +820,9 @@ const alertUnits = t => !isF || !t ? t : t
                      ECMWF: ['ecmwf_ifs', 'ecmwf_ifs025']};
   const MCOL = {HRRR: '#ff9f1c', GFS: '#2ca02c', ECMWF: '#9467bd'};
   // fetch with a time limit, so a stalled server can't leave a section stuck on "loading" forever
-  const reqLog = [];   // at most 60 weather-service requests per minute from this page; extra ones wait their turn
+  const reqLog = [];   // at most 200 weather-service requests per minute from this page; extra ones wait their turn
   const budget = async () => { for (;;) { const now = Date.now(); while (reqLog.length && now - reqLog[0] > 60e3) reqLog.shift();
-    if (reqLog.length < 60) { reqLog.push(now); return; } await new Promise(z => setTimeout(z, 60e3 - (now - reqLog[0]) + 50)); } };
+    if (reqLog.length < 200) { reqLog.push(now); return; } await new Promise(z => setTimeout(z, 60e3 - (now - reqLog[0]) + 50)); } };
   const tfetch = async (url, opt = {}, ms = 20000) => { await budget(); const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
     return fetch(url, {...opt, signal: c.signal}).finally(() => clearTimeout(t)); };
   const nws = async (url, ms = 20000) => { let err;
@@ -929,6 +931,7 @@ const alertUnits = t => !isF || !t ? t : t
     $('userArea').innerHTML = `
       ${alerts ? `<section class="card c12" style="margin-bottom:20px"><h2>Alerts for ${p.name}</h2>${alerts}</section>` : ''}
       <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Radar &amp; rain timing: ${p.name}</h2><div id="uRd"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
         <div class="muted" style="margin-bottom:10px">National Weather Service (${d.office}) · updated ${ago(d.updated)} · colored lines = model forecasts for this spot</div>
         <div id="uDays" class="fcdays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${cards.map((c, i) => `<div class="day" data-i="${i}">
@@ -1727,6 +1730,124 @@ const alertUnits = t => !isF || !t ? t : t
     catch (e) { box.innerHTML = `<div class="muted">Couldn't build the leaderboard (${esc(e.message)}).</div>`; }
   })();
 
+  // ---------- Radar + rain timing ----------
+  // Past hour: NWS NEXRAD mosaic tiles from the Iowa Environmental Mesonet (5-minute steps).
+  // Next 3 hours: HRRR forecast radar tiles from IEM (15-minute steps), labelled as forecast.
+  // "Rain starts at...": Open-Meteo's 15-minute HRRR precipitation for each point.
+  const IEM_TMS = 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/';
+  const radarMaps = {};
+  async function rainTiming(points) {
+    const r = await tfetch(`https://api.open-meteo.com/v1/forecast?latitude=${points.map(p => (+p.lat).toFixed(4)).join(',')}&longitude=${points.map(p => (+p.lon).toFixed(4)).join(',')}` +
+      '&minutely_15=precipitation,rain,snowfall&forecast_minutely_15=24&past_minutely_15=1&precipitation_unit=inch&timezone=GMT', {}, 20000);
+    if (!r.ok) throw new Error('the 15-minute forecast is unavailable');
+    let j = await r.json(); if (!Array.isArray(j)) j = [j];
+    return j.map((x, i) => { const m = x.minutely_15 || {};
+      return {name: points[i].name, steps: (m.time || []).map((t, k) => ({ms: Date.parse(t + 'Z'), p: (m.precipitation || [])[k] ?? 0, sn: (m.snowfall || [])[k] ?? 0}))}; });
+  }
+  function rainSentence(pt, tz, nowWx) {
+    const T = ms => new Date(ms).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric', minute: '2-digit'});
+    const inMin = ms => { const m = Math.max(0, Math.round((ms - Date.now()) / 60e3)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 >= 10 ? ` ${m % 60} min` : ''}`; };
+    const now = Date.now(), st = pt.steps.filter(s => s.ms + 15 * 60e3 > now), wet = s => s.p >= 0.003;
+    const kind = s => s.sn > 0.01 && s.sn * 0.1 >= s.p * 0.5 ? 'Snow' : 'Rain';
+    const rate = s => { const r = s.p * 4; return r >= 0.3 ? 'heavy ' : r >= 0.1 ? '' : 'light '; };
+    if (!st.length) return `${pt.name}: no 15-minute forecast available.`;
+    const nowWet = wet(st[0]) || !!nowWx;
+    if (nowWet) { const end = st.findIndex(s => !wet(s)), k = kind(wet(st[0]) ? st[0] : (st.find(wet) || st[0]));
+      return end < 0 ? `<b>${pt.name}:</b> ${k.toLowerCase()} now, and it doesn't let up in the next 6 hours.`
+        : end === 0 ? `<b>${pt.name}:</b> ${nowWx ? esc(nowWx).toLowerCase() + ' reported now; ' : ''}it should taper off shortly.`
+        : `<b>${pt.name}:</b> ${k.toLowerCase()} now; it should end around <b>${T(st[end].ms)}</b> (in about ${inMin(st[end].ms)}).`; }
+    const s0 = st.findIndex(wet);
+    if (s0 < 0) return `<b>${pt.name}:</b> no rain or snow expected in the next 6 hours. ☀️`;
+    const e0 = st.findIndex((s, i) => i > s0 && !wet(s)), peak = st.slice(s0, e0 < 0 ? undefined : e0).reduce((a, s) => s.p > a.p ? s : a, st[s0]);
+    return `<b>${pt.name}:</b> ${rate(peak)}${kind(peak).toLowerCase()} likely starts around <b>${T(st[s0].ms)}</b> (in about ${inMin(st[s0].ms)})` +
+      (e0 < 0 ? ' and keeps going past the 6-hour mark.' : `, ending around <b>${T(st[e0].ms)}</b>.`);
+  }
+  async function radarWidget(box, opt) {
+    // opt: {id, lat, lon, tz, points: [{name, lat, lon}], nowWx: {name: 'Light Rain'}, zoom}
+    if (!box || typeof L === 'undefined') return;
+    if (radarMaps[opt.id]) { try { radarMaps[opt.id].destroy(); } catch (e) { } delete radarMaps[opt.id]; }
+    box.innerHTML = `<div id="${opt.id}Txt" style="font-size:15px;line-height:1.6;margin-bottom:10px"><span class="muted">Checking when rain or snow arrives…</span></div>
+      <div class="simwrap" style="grid-template-columns:minmax(0,640px) minmax(240px,1fr)">
+        <div><div id="${opt.id}Map" style="width:100%;aspect-ratio:1/1;border-radius:10px;border:1px solid var(--line);background:#0b1118"></div>
+          <div class="simbar" style="margin-top:8px;margin-bottom:0"><button class="btn" id="${opt.id}Play" style="min-width:84px">▶ Play</button>
+            <input type="range" id="${opt.id}Sl" min="0" max="0" value="0" style="flex:1;min-width:160px;accent-color:#ffb347">
+            <span id="${opt.id}Lbl" style="font-weight:700;min-width:170px"></span></div></div>
+        <div class="simside"><div class="chart" style="height:220px"><canvas id="${opt.id}Ch"></canvas></div>
+          <div class="muted" style="font-size:12px">Next 6 hours in 15-minute steps (liquid amount; snow shown in blue). The loop shows the last hour of real radar, then HRRR's forecast radar for the next 3 hours (marked FORECAST).</div>
+          <div class="muted" style="font-size:12px">Radar: NWS NEXRAD and NOAA HRRR via the <a href="https://mesonet.agron.iastate.edu/" target="_blank" rel="noopener" style="color:#74c0fc">Iowa Environmental Mesonet</a>. Timing: <a href="https://open-meteo.com/" target="_blank" rel="noopener" style="color:#74c0fc">Open-Meteo</a> (HRRR 15-minute).</div></div></div>`;
+    // rain timing text + chart
+    rainTiming(opt.points).then(res => {
+      const tx = document.getElementById(opt.id + 'Txt'); if (!tx) return;
+      tx.innerHTML = res.map(pt => `<div>${rainSentence(pt, opt.tz, (opt.nowWx || {})[pt.name])}</div>`).join('');
+      const s = res[0].steps.filter(q => q.ms + 15 * 60e3 > Date.now()), cv = document.getElementById(opt.id + 'Ch'); if (!cv) return;
+      if (twChart[opt.id]) twChart[opt.id].destroy();
+      const alpha = ['', '88'], ds = res.map((pt, i) => { const ss = pt.steps.filter(q => q.ms + 15 * 60e3 > Date.now()).slice(0, s.length);
+        return {label: pt.name, data: ss.map(q => q.p), backgroundColor: ss.map(q => (q.sn > 0.01 ? '#a5d8ff' : '#51cf66') + (alpha[i] || '66'))}; });
+      twChart[opt.id] = new Chart(cv, {type: 'bar', data: {labels: s.map(q => new Date(q.ms).toLocaleTimeString('en-US', {timeZone: opt.tz, hour: 'numeric', minute: '2-digit'})), datasets: ds},
+        options: {maintainAspectRatio: false, plugins: {legend: {display: res.length > 1, position: 'bottom'}, title: {display: true, text: 'Next 6 hours', color: '#8ea0b4'}},
+          scales: {y: {beginAtZero: true, suggestedMax: 0.05, title: {display: true, text: 'inches'}}, x: {ticks: {maxTicksLimit: 7}}}}});
+    }).catch(e => { const tx = document.getElementById(opt.id + 'Txt'); if (tx) tx.innerHTML = `<span class="muted">Couldn't get the 15-minute forecast (${esc(e.message)}). The radar loop below still works.</span>`; });
+    // radar map: only the frame on screen (plus the next one, preloading) is on the map at any time,
+    // so panning, zooming and smoothing stay cheap; every loop stops when its map goes away.
+    const mapEl = document.getElementById(opt.id + 'Map');
+    const map = L.map(mapEl, {zoomControl: true, attributionControl: false, minZoom: 5, maxZoom: 10}).setView([opt.lat, opt.lon], opt.zoom || 7);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+    map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+    opt.points.forEach((p, i) => L.circleMarker([p.lat, p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'})
+      .bindTooltip(p.name, {permanent: opt.points.length > 1, direction: opt.points.length > 1 ? (i ? 'left' : 'right') : 'top', offset: opt.points.length > 1 ? [i ? -8 : 8, 0] : [0, -6], className: 'simlbl'}).addTo(map));
+    map.createPane('radar'); const rp = map.getPane('radar'); rp.style.zIndex = 400;
+    const bucket = Math.floor(Date.now() / 300e3), frames = [], T = ms => new Date(ms).toLocaleTimeString('en-US', {timeZone: opt.tz, hour: 'numeric', minute: '2-digit'});
+    for (let m = 55; m >= 5; m -= 5) frames.push({layer: `nexrad-n0q-900913-m${String(m).padStart(2, '0')}m`, ms: bucket * 300e3 - m * 60e3, fc: false});
+    frames.push({layer: 'nexrad-n0q-900913', ms: bucket * 300e3, fc: false, now: true});
+    const tl = fr => fr.tl || (fr.tl = L.tileLayer(IEM_TMS + fr.layer + '/{z}/{x}/{y}.png' + (fr.fc ? '' : `?b=${bucket}`),
+      {opacity: 0.8, maxNativeZoom: 9, maxZoom: 10, pane: 'radar', updateWhenIdle: true, keepBuffer: 1}));
+    // smooth the blocky source grids (radar ~1 km, HRRR 3 km): blur by about half a grid box at the current zoom
+    const setBlur = () => { const f = frames[cur]; if (!f) return; const mpp = 156543.03 * Math.cos(opt.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
+      rp.style.filter = f.fc ? `blur(${Math.min(12, Math.max(1.5, 3000 / mpp * 0.65)).toFixed(2)}px) saturate(1.3)` : `blur(${Math.min(8, Math.max(0.8, 1000 / mpp * 0.85)).toFixed(2)}px) saturate(1.15)`; };
+    const sl = document.getElementById(opt.id + 'Sl'), lbl = document.getElementById(opt.id + 'Lbl'), play = document.getElementById(opt.id + 'Play');
+    let cur = frames.length - 1, timer = null, onMap = new Set(), dead = false;
+    const show = i => {
+      if (dead) return; cur = i; const want = new Set([i, (i + 1) % frames.length]);
+      want.forEach(k => { const L1 = tl(frames[k]); if (!onMap.has(k)) { L1.addTo(map); onMap.add(k); } L1.setOpacity(k === i ? 0.8 : 0); });
+      [...onMap].forEach(k => { if (!want.has(k)) { map.removeLayer(frames[k].tl); onMap.delete(k); } });
+      sl.max = frames.length - 1; sl.value = i; setBlur(); const f = frames[i];
+      lbl.innerHTML = f.fc ? `<span style="color:#ffb347">FORECAST</span> ${T(f.ms)} <span class="muted" style="font-weight:400">(HRRR)</span>` : `Radar ${T(f.ms)}${f.now ? ' <span class="muted" style="font-weight:400">(latest)</span>' : ''}`;
+    };
+    const stop = () => { clearInterval(timer); timer = null; if (play) play.textContent = '▶ Play'; };
+    const alive = () => !dead && document.body.contains(mapEl);
+    play.onclick = () => { if (timer) return stop(); play.textContent = '❚❚ Pause';
+      timer = setInterval(() => { if (!alive()) return destroy(); if (document.hidden || mapEl.offsetParent === null) return; show((cur + 1) % frames.length); }, 600); };
+    sl.oninput = () => { stop(); show(+sl.value); };
+    map.on('zoomend', setBlur);
+    const onResize = () => { if (alive()) try { map.invalidateSize(); } catch (e) { } };
+    window.addEventListener('resize', onResize);
+    const io = 'IntersectionObserver' in window ? new IntersectionObserver(es => { if (!es[0].isIntersecting) stop(); }) : null; if (io) io.observe(mapEl);
+    const destroy = () => { if (dead) return; dead = true; stop(); window.removeEventListener('resize', onResize); if (io) io.disconnect();
+      try { map.remove(); } catch (e) { } if (radarMaps[opt.id] && radarMaps[opt.id].map === map) delete radarMaps[opt.id]; };
+    radarMaps[opt.id] = {map, stop, destroy};
+    show(cur);
+    // forecast frames arrive when the HRRR run time is known (the real radar works without it)
+    try { const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 10000);
+      const r = await fetch('https://mesonet.agron.iastate.edu/data/gis/images/4326/hrrr/refd_1080.json', {signal: ctl.signal}).finally(() => clearTimeout(to));
+      if (r.ok && !dead) { const init = Date.parse((await r.json()).model_init_utc);
+        if (isFinite(init)) { const stamp = new Date(init).toISOString().replace(/[-:T]/g, '').slice(0, 12);
+          for (let f = 15; f <= 1080 && frames.filter(x => x.fc).length < 12; f += 15) { const ms = init + f * 60e3; if (ms <= Date.now()) continue;
+            frames.push({layer: `hrrr::REFD-F${String(f).padStart(4, '0')}-${stamp}`, ms, fc: true}); }
+          if (!dead) { sl.max = frames.length - 1; show(cur); } } } } catch (e) { }
+  }
+  const stopAllRadars = () => Object.values(radarMaps).forEach(r => { try { r.stop(); } catch (e) { } });
+  // Olathe & Gardner page
+  (() => {
+    const box = document.getElementById('rdKC'); if (!box) return;
+    const nowWx = {}; ['Olathe', 'Gardner'].forEach(n => { const o = (typeof NOWOBS !== 'undefined' ? NOWOBS : {})[n]; const t = o && o.text || '';
+      if (/rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(t) && o.time && Date.now() - Date.parse(o.time) < 90 * 60e3) nowWx[n] = t; });
+    const go = () => radarWidget(box, {id: 'rdKC', lat: 38.85, lon: -94.87, tz: 'America/Chicago', zoom: 8, nowWx,
+      points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]}).catch(e => { box.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '400px'}); io.observe(box); }
+    else go();
+  })();
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
@@ -1754,6 +1875,9 @@ const alertUnits = t => !isF || !t ? t : t
     area.style.display = 'block'; kcSections().forEach(s => s.style.display = 'none');
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
     try { const d = await loadPlace(p, force); if (gen !== showGen) return; render(p, d);
+      const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
+      radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
+        .catch(e => { const b = $('uRd'); if (b) b.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
       if (d.now) runAccuracy(p, d, force, gen); else twCity(p, d, null);
       runSoundings(p, d, force, gen); }
     catch (e) { if (gen !== showGen) return; area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
@@ -1767,6 +1891,7 @@ const alertUnits = t => !isF || !t ? t : t
       try { Object.keys(localStorage).filter(k => k.endsWith('_' + id)).forEach(k => localStorage.removeItem(k)); } catch (e) { } if (active === id) select('kc'); else chips(); });
   }
   function select(id) {
+    stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy();
     active = id; LS('tw_active', id); chips();
     if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); window.dispatchEvent(new Event('resize')); return; }
     const p = places.find(q => q.id === id); if (p) show(p);
