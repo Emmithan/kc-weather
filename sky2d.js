@@ -544,7 +544,7 @@ function makeSky(root, cfg = {}) {
     root.querySelectorAll('[data-m]').forEach(b => b.onclick = () => load(b.dataset.m)); }
   async function load(mn) {
     S.model = mn; modelButtons(); const msg = $('#skMsg'); msg.style.display = 'flex'; msg.textContent = `Loading the ${mn} forecast…`;
-    try { const D = await fetchModel(mn); if (S.model !== mn) return; derive(D); const keep = S.D ? S.t : 0; S.D = D; S.hours = D.hours; S.t = clamp(keep, 0, S.hours - 0.01);
+    try { const D = await fetchModel(mn); if (S.model !== mn) return; if (D.pts.length === 1) D.pts.push(D.pts[0]); derive(D); const keep = S.D ? S.t : 0; S.D = D; S.hours = D.hours; S.t = clamp(keep, 0, S.hours - 0.01);
       resize(); snapTimeline(); hud(); drawPlayhead(); msg.style.display = 'none';
       if (D.hours < 47) { msg.style.display = 'flex'; msg.textContent = `${mn} only reaches ${D.hours} hours ahead right now.`; setTimeout(() => { if (S.model === mn) msg.style.display = 'none'; }, 2200); } }
     catch (e) { msg.style.display = 'flex'; msg.innerHTML = `Couldn't load the forecast (${e.message}). <a href="#" style="color:#74c0fc;margin-left:6px">Try again</a>`;
@@ -566,7 +566,7 @@ function makeSky(root, cfg = {}) {
     $('#skMsg').textContent = cfg.waiting || 'Loading…';
     return {
       S, setMessage(t) { const m = $('#skMsg'); if (t) { m.style.display = 'flex'; m.innerHTML = t; } else m.style.display = 'none'; },
-      setData(D) { derive(D); S.D = D; S.hours = D.hours; S.t = 0; S.playing = false; resize(); snapTimeline(); hud(); $('#skMsg').style.display = 'none'; },
+      setData(D) { if (D.pts.length === 1) D.pts.push(D.pts[0]); derive(D); S.D = D; S.hours = D.hours; S.t = 0; S.playing = false; resize(); snapTimeline(); hud(); $('#skMsg').style.display = 'none'; },
       setT(t) { if (!S.D) return; S.t = clamp(t, 0, S.hours - 0.01); if (performance.now() - (S.hudT || 0) > 120) { hud(); S.hudT = performance.now(); } },
       setModel(m) { S.model = m; cfg.model = m; }, cfg};
   }

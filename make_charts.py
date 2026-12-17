@@ -483,6 +483,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Air quality, UV &amp; pollen (Olathe)</h2><div id="aqKC"></div></section>
 
+<section class="card c12"><h2>Today vs. normal &amp; records (Kansas City)</h2><div id="clKC"></div></section>
+
 <section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
 
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
@@ -989,6 +991,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Best time to… (${p.name})</h2><div id="uPl"><div class="muted">Finding the best times this week…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Morning commute (${p.name})</h2><div id="uSc"><div class="muted">Checking morning-commute weather…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Air quality, UV &amp; pollen (${p.name})</h2><div id="uAq"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Today vs. normal &amp; records: ${p.name}</h2><div id="uCl"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
@@ -2115,6 +2118,148 @@ const alertUnits = t => !isF || !t ? t : t
   const stormKC = () => stormWatch(document.getElementById('stKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner',
     points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]});
 
+  // ---------- Today vs. normal & records ----------
+  // Official daily records from the nearest long-running NOAA station (ACIS). Kansas City uses the "threaded" record
+  // (downtown + airport, back to 1888). The station's whole history is downloaded once a week and boiled down to
+  // records and 1991-2020 normals for every date; recent days refresh every 3 hours. Forecast: NWS.
+  const ACIS = 'https://data.rcc-acis.org/';
+  const acis = async (what, params, ms = 45000) => { const r = await tfetch(`${ACIS}${what}?params=${encodeURIComponent(JSON.stringify(params))}`, {}, ms);
+    if (!r.ok) throw new Error(`NOAA climate data ${r.status}`); const j = await r.json(); if (j.error) throw new Error(j.error); return j; };
+  const av = s => { if (s == null) return null; s = String(s).trim(); if (s === 'T') return 0.001; if (s === 'M' || s === '' || s === 'S') return null; const v = parseFloat(s); return isFinite(v) ? v : null; };
+  const CAL = (() => { const out = [], d = new Date(Date.UTC(2024, 0, 1)); while (d.getUTCFullYear() === 2024) { out.push(d.toISOString().slice(5, 10)); d.setUTCDate(d.getUTCDate() + 1); } return out; })();
+  const dayAdd = (ds, n) => { const d = new Date(ds + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  async function climoStation(opt) {
+    if (opt.sid) return {sid: opt.sid, name: opt.sidName || ''};
+    const ck = `tw_climo_sid_${opt.id}`, c = LS(ck); if (c && Date.now() - c.t < 30 * 864e5) return c.s;
+    const box = [opt.lon - 0.8, opt.lat - 0.6, opt.lon + 0.8, opt.lat + 0.6].map(v => v.toFixed(2)).join(',');
+    const j = await acis('StnMeta', {bbox: box, elems: 'maxt,mint', meta: 'name,sids,ll,valid_daterange'}, 25000);
+    const now = Date.now(), cand = (j.meta || []).map(m => { const vr = (m.valid_daterange || [])[0] || [], end = Date.parse(vr[1]), start = Date.parse(vr[0]);
+      if (!m.ll || !isFinite(end) || !isFinite(start) || now - end > 20 * 864e5) return null;
+      const km = kmBetween([opt.lat, opt.lon], [m.ll[1], m.ll[0]]), yrs = (end - start) / 3.156e10, thr = (m.sids || []).find(s => / 9$/.test(s));
+      if (yrs < 15 || km > 90) return null;
+      return {sid: thr || m.sids[0], name: m.name, km, yrs, score: Math.min(yrs, 100) - km * 0.8 + (thr ? 40 : 0)}; }).filter(Boolean).sort((a, b) => b.score - a.score);
+    if (!cand.length) throw new Error('no long-running weather station within 55 miles');
+    const s = {sid: cand[0].sid, name: cand[0].name, km: cand[0].km}; LS(ck, {t: Date.now(), s}); return s;
+  }
+  // records and normals for every calendar date, from a station's full history
+  function climoBoil(rows) {
+    const rec = {}, sum = {}, years = new Set(), allYears = new Set();
+    rows.forEach(r => { const y = +r[0].slice(0, 4), k = r[0].slice(5); allYears.add(y); });
+    const ys = [...allYears].sort((a, b) => a - b), in9120 = ys.filter(y => y >= 1991 && y <= 2020).length;
+    const nFrom = in9120 >= 20 ? 1991 : ys[Math.max(0, ys.length - 31)], nTo = in9120 >= 20 ? 2020 : ys[ys.length - 2] || ys[ys.length - 1];
+    rows.forEach(r => { const y = +r[0].slice(0, 4), k = r[0].slice(5), hi = av(r[1]), lo = av(r[2]), p = av(r[3]), sn = av(r[4]);
+      const R = rec[k] || (rec[k] = {hi: null, hiY: [], lo: null, loY: []});
+      if (hi != null) { if (R.hi == null || hi > R.hi) { R.hi = hi; R.hiY = [y]; } else if (hi === R.hi) R.hiY.push(y); }
+      if (lo != null) { if (R.lo == null || lo < R.lo) { R.lo = lo; R.loY = [y]; } else if (lo === R.lo) R.loY.push(y); }
+      if (y >= nFrom && y <= nTo) { const S = sum[k] || (sum[k] = [0, 0, 0, 0, 0, 0, 0, 0]); years.add(y);
+        if (hi != null) { S[0] += hi; S[1]++; } if (lo != null) { S[2] += lo; S[3]++; } if (p != null) { S[4] += p; S[5]++; } if (sn != null) { S[6] += sn; S[7]++; } } });
+    // smooth each date's average over the 15 days around it (like NOAA's smoothed daily normals)
+    const N = {}; CAL.forEach((k, i) => { const t = [0, 0, 0, 0, 0, 0, 0, 0];
+      for (let o = -7; o <= 7; o++) { const S = sum[CAL[(i + o + 366) % 366]]; if (S) S.forEach((v, j) => t[j] += v); }
+      N[k] = {hi: t[1] ? t[0] / t[1] : null, lo: t[3] ? t[2] / t[3] : null, p: t[5] > 100 ? t[4] / t[5] : null, sn: t[7] > 100 ? t[6] / t[7] : null}; });
+    const out = {}; CAL.forEach(k => out[k] = [rec[k] ? rec[k].hi : null, rec[k] ? rec[k].hiY.slice(-3) : [], rec[k] ? rec[k].lo : null, rec[k] ? rec[k].loY.slice(-3) : [],
+      N[k].hi, N[k].lo, N[k].p, N[k].sn]);
+    return {days: out, from: ys[0], nFrom, nTo};
+  }
+  async function climoData(opt) {
+    try { return await climoData1(opt); }
+    catch (e) { if (!opt.sid) throw e; return climoData1({...opt, sid: null}); }   // fall back to the nearest long-running station
+  }
+  async function climoData1(opt) {
+    const st = await climoStation(opt), today = new Date().toLocaleDateString('en-CA', {timeZone: opt.tz});
+    const kb = `tw_climo_${st.sid.replace(/\W/g, '_')}`, kr = kb + '_r'; let base = LS(kb), recent = LS(kr);
+    if (!base || Date.now() - base.t > 7 * 864e5) {
+      const j = await acis('StnData', {sid: st.sid, sdate: 'por', edate: today, elems: 'maxt,mint,pcpn,snow', meta: 'name'}, 60000);
+      if (!(j.data || []).length) throw new Error('the station has no history');
+      base = {t: Date.now(), name: (j.meta || {}).name || st.name, ...climoBoil(j.data)}; LS(kb, base);
+      recent = {t: Date.now(), rows: j.data.slice(-400)}; LS(kr, recent); }
+    else if (!recent || Date.now() - recent.t > 3 * 3600e3) {
+      const j = await acis('StnData', {sid: st.sid, sdate: dayAdd(today, -399), edate: today, elems: 'maxt,mint,pcpn,snow'}, 25000);
+      recent = {t: Date.now(), rows: j.data || []}; LS(kr, recent); }
+    return {st, base, rows: recent.rows, today};
+  }
+  const dep = d => { if (d == null) return ''; const r = Math.round(d); return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${Math.abs(r)}°`; };
+  const depCol = d => d == null ? '#868e96' : d >= 10 ? '#e03131' : d >= 4 ? '#f76707' : d <= -10 ? '#1c7ed6' : d <= -4 ? '#4dabf7' : '#868e96';
+  const chip = d => `<span style="display:inline-block;min-width:44px;text-align:center;padding:1px 7px;border-radius:999px;background:${depCol(d)}33;color:${depCol(d)};border:1px solid ${depCol(d)};font-weight:700;font-size:13px">${dep(d)}</span>`;
+  const yrs = a => !a || !a.length ? '' : a.length > 1 ? `${a[a.length - 1]}, tied` : `${a[0]}`;
+  const r0 = v => v == null ? '—' : Math.round(v), dg = v => v == null ? '—' : Math.round(v) + '°';
+  async function climoWidget(box, opt) {
+    // opt: {id, lat, lon, tz, name, periods, sid?, sidName?}
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Looking up records and normals…</div>';
+    let C; try { C = await climoData(opt); }
+    catch (e) { box.innerHTML = `<div class="muted">Couldn't get records and normals (${esc(e.message)}). <a href="#" data-retry style="color:#74c0fc">Try again</a></div>`;
+      box.querySelector('[data-retry]').onclick = ev => { ev.preventDefault(); climoWidget(box, opt); }; return; }
+    const {base, rows, today} = C, D = k => base.days[k] || [], tz = opt.tz;
+    const nm = ds => new Date(ds + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric'});
+    // forecast: daytime high for each date, overnight low assigned to the next morning
+    const fc = {}; (opt.periods || []).forEach(q => { const ds = new Date(q.start).toLocaleDateString('en-CA', {timeZone: tz});
+      if (q.is_day) (fc[ds] = fc[ds] || {}).hi = q.temp_f;
+      else { const hr = (+new Date(q.start).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false})) % 24, m = dayAdd(ds, hr < 12 ? 0 : 1);
+        (fc[m] = fc[m] || {}).lo = q.temp_f; } });
+    const obs = {}; rows.forEach(r => obs[r[0]] = {hi: av(r[1]), lo: av(r[2]), p: av(r[3]), sn: av(r[4])});
+    // the 7-day comparison
+    const dates = [...Array(7)].map((_, i) => dayAdd(today, i));
+    const flags = [];
+    const tr = dates.map((ds, i) => { const d = D(ds.slice(5)), f = fc[ds] || {}, o = obs[ds] || {};
+      const hi = f.hi != null ? f.hi : o.hi, lo = f.lo != null ? f.lo : o.lo, dh = hi != null && d[4] != null ? hi - d[4] : null, dl = lo != null && d[5] != null ? lo - d[5] : null;
+      if (hi != null && d[0] != null && hi >= d[0] - 2) flags.push(`🔥 <b>${nm(ds)}</b>: forecast high ${hi}° ${hi > d[0] ? '<b>beats</b>' : hi === d[0] ? '<b>ties</b>' : 'is close to'} the record of ${d[0]}° (${yrs(d[1])}).`);
+      if (lo != null && d[2] != null && lo <= d[2] + 2) flags.push(`🥶 <b>${nm(ds)}</b>: forecast low ${lo}° ${lo < d[2] ? '<b>beats</b>' : lo === d[2] ? '<b>ties</b>' : 'is close to'} the record of ${d[2]}° (${yrs(d[3])}).`);
+      return `<tr${i ? '' : ' style="background:#ffffff0a"'}><td style="text-align:left;white-space:nowrap"><b>${i ? nm(ds) : 'Today'}</b></td>
+        <td><b style="color:#ff8787">${dg(hi)}</b> / <b style="color:#74c0fc">${dg(lo)}</b></td><td class="muted">${dg(d[4])} / ${dg(d[5])}</td>
+        <td>${chip(dh)} ${chip(dl)}</td><td class="muted" style="white-space:nowrap">${dg(d[0])} <span style="font-size:11px">(${yrs(d[1])})</span> / ${dg(d[2])} <span style="font-size:11px">(${yrs(d[3])})</span></td></tr>`; }).join('');
+    // headline
+    const t0 = D(today.slice(5)), f0 = fc[today] || {}, h0 = f0.hi, dh0 = h0 != null && t0[4] != null ? h0 - t0[4] : null;
+    const word = d => Math.abs(d) < 2 ? 'right around normal' : `about <b>${Math.round(Math.abs(d))}° ${d > 0 ? 'warmer' : 'colder'}</b> than normal`;
+    const head = dh0 != null ? `Today's high of <b>${h0}°</b> would be ${word(dh0)} (normal ${Math.round(t0[4])}°). The record for ${nm(today).replace(/^\w+, /, '')} is <b>${t0[0]}°</b> (${yrs(t0[1])}); the record low is <b>${t0[2]}°</b> (${yrs(t0[3])}).`
+      : `Normal for ${nm(today).replace(/^\w+, /, '')}: high ${r0(t0[4])}°, low ${r0(t0[5])}°. Records: ${t0[0]}° (${yrs(t0[1])}) and ${t0[2]}° (${yrs(t0[3])}).`;
+    // yesterday, month to date, year to date (observed days only)
+    const y = dayAdd(today, -1), oy = obs[y], ny = D(y.slice(5));
+    const yLine = oy && oy.hi != null ? `<b>Yesterday:</b> high ${oy.hi}° ${chip(ny[4] != null ? oy.hi - ny[4] : null)}, low ${r0(oy.lo)}° ${chip(oy.lo != null && ny[5] != null ? oy.lo - ny[5] : null)}${oy.p != null ? `, ${oy.p === 0.001 ? 'a trace of' : oy.p.toFixed(2) + '"'} rain/melted snow` : ''}.` : '';
+    const span = from => { let n = 0, dsum = 0, p = 0, pn = 0, s = 0, sn = 0, pd = 0, sd = 0, last = null;
+      for (let ds = from; ds < today; ds = dayAdd(ds, 1)) { const o = obs[ds], d = D(ds.slice(5)); if (d[6] != null) pn += d[6]; if (d[7] != null) sn += d[7];
+        if (!o) continue; if (o.hi != null && o.lo != null && d[4] != null) { dsum += (o.hi + o.lo) / 2 - (d[4] + d[5]) / 2; n++; }
+        if (o.p != null) { p += o.p; pd++; } if (o.sn != null) { s += o.sn; sd++; } last = ds; }
+      return {dep: n ? dsum / n : null, n, p: pd ? p : null, pn, s: sd ? s : null, sn, last}; };
+    const m = span(today.slice(0, 8) + '01'), yr = span(today.slice(0, 5) + '01-01');
+    const pct = (a, b) => b > 0.02 ? ` (${Math.round(a / b * 100)}% of normal)` : '';
+    const mName = new Date(today + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'long'});
+    const mLine = m.n ? `<b>${mName} so far:</b> ${chip(m.dep)} ${Math.abs(m.dep) < 1 ? 'right at normal' : m.dep > 0 ? 'warmer than normal' : 'colder than normal'} on average` +
+      (m.p != null ? ` · precipitation <b>${m.p.toFixed(2)}"</b> vs. ${m.pn.toFixed(2)}" normal${pct(m.p, m.pn)}` : '') +
+      (m.s != null && m.sn > 0.05 ? ` · snow <b>${m.s.toFixed(1)}"</b> vs. ${m.sn.toFixed(1)}" normal` : '') + '.' : '';
+    const yLine2 = yr.p != null && today.slice(5) > '01-07' ? `<b>${today.slice(0, 4)} so far:</b> precipitation <b>${yr.p.toFixed(2)}"</b> vs. ${yr.pn.toFixed(2)}" normal${pct(yr.p, yr.pn)}` +
+      (yr.dep != null ? `, temperatures ${Math.abs(yr.dep) < 0.5 ? 'right at normal' : chip(yr.dep) + ' on average'}` : '') + '.' : '';
+    box.innerHTML = `<div style="font-size:16px;line-height:1.55;margin-bottom:10px">${head}</div>
+      ${flags.length ? `<div style="border:1px solid #ff8787;border-radius:10px;padding:8px 12px;margin-bottom:10px;background:#ff878714">${flags.join('<br>')}</div>` : ''}
+      <div style="overflow-x:auto"><table style="min-width:520px"><tr><th style="text-align:left">Day</th><th>Forecast high / low</th><th>Normal</th><th>vs. normal</th><th>Records (year)</th></tr>${tr}</table></div>
+      <div style="margin-top:12px;line-height:2">${[yLine, mLine, yLine2].filter(Boolean).map(x => `<div>${x}</div>`).join('')}</div>
+      <div class="chart" style="height:260px;margin-top:10px"><canvas id="${opt.id}ClCh"></canvas></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Records: ${esc(base.name)}${C.st.km ? ` (${Math.round(C.st.km * 0.621)} mi away)` : ''}, kept since ${base.from}. Normals: the ${base.nFrom}–${base.nTo} average for each date, smoothed over two weeks.
+        Lows are the overnight low into that morning. Observations: NOAA via <a href="https://www.rcc-acis.org/" target="_blank" rel="noopener" style="color:#74c0fc">ACIS</a>; forecast: NWS.</div>`;
+    // chart: last 30 days observed + next 7 forecast, against the normal band and the records
+    const cd = [...Array(37)].map((_, i) => dayAdd(today, i - 30)), cv = document.getElementById(opt.id + 'ClCh'); if (!cv || typeof Chart === 'undefined') return;
+    const ser = (f) => cd.map(ds => f(ds, D(ds.slice(5)), obs[ds] || {}, fc[ds] || {}));
+    if (twChart[opt.id + 'Cl']) twChart[opt.id + 'Cl'].destroy();
+    const past = ds => ds < today;
+    twChart[opt.id + 'Cl'] = new Chart(cv, {type: 'line', data: {labels: cd.map(ds => new Date(ds + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})), datasets: [
+      {label: 'Record high', data: ser((ds, d) => d[0]), borderColor: '#ff878766', borderDash: [2, 3], borderWidth: 1, pointRadius: 0},
+      {label: 'Normal high', data: ser((ds, d) => d[4]), borderColor: '#adb5bd88', borderWidth: 1, pointRadius: 0},
+      {label: 'Normal low', data: ser((ds, d) => d[5]), borderColor: '#adb5bd88', borderWidth: 1, pointRadius: 0, fill: '-1', backgroundColor: '#adb5bd1a'},
+      {label: 'Record low', data: ser((ds, d) => d[2]), borderColor: '#74c0fc66', borderDash: [2, 3], borderWidth: 1, pointRadius: 0},
+      {label: 'High', data: ser((ds, d, o, f) => past(ds) ? o.hi : (f.hi ?? o.hi)), borderColor: '#ff6b6b', backgroundColor: '#ff6b6b', borderWidth: 2, pointRadius: 2,
+        segment: {borderDash: c => cd[c.p1DataIndex] >= today ? [5, 4] : undefined}, spanGaps: true},
+      {label: 'Low', data: ser((ds, d, o, f) => past(ds) ? o.lo : (f.lo ?? o.lo)), borderColor: '#4dabf7', backgroundColor: '#4dabf7', borderWidth: 2, pointRadius: 2,
+        segment: {borderDash: c => cd[c.p1DataIndex] >= today ? [5, 4] : undefined}, spanGaps: true}]},
+      options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
+        plugins: {legend: {position: 'bottom', labels: {boxWidth: 12}}, title: {display: true, text: 'Last 30 days and the next week (dashed = forecast) vs. normal (gray band) and records', color: '#8ea0b4'},
+          tooltip: {callbacks: {label: c => c.parsed.y == null ? null : `${c.dataset.label}: ${Math.round(c.parsed.y)}°F`}}},
+        scales: {y: {title: {display: true, text: '°F'}}, x: {ticks: {maxTicksLimit: 10}}}}});
+  }
+  const climoLazy = (box, opt) => { if (!box) return; const go = () => climoWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build this (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  climoLazy(document.getElementById('clKC'), {id: 'clKC', lat: 38.85, lon: -94.87, tz: 'America/Chicago', name: 'Olathe', sid: 'MCIthr 9', sidName: 'Kansas City area',
+    periods: (typeof NWS !== 'undefined' && NWS.Olathe && NWS.Olathe.periods) || []});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -2446,6 +2591,7 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      climoLazy($('uCl'), {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name, periods: d.periods});
       stormWatch($('uSt'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
         .catch(e => { const b = $('uRd'); if (b) b.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
