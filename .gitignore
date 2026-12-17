@@ -1,0 +1,12 @@
+# Collected data lives on the "data" branch, not here
+data/
+site/
+_site/
+__pycache__/
+*.log
+run.log
+# Private settings (your ntfy topic). In the cloud it comes from the NTFY_TOPIC secret.
+alerts_config.json
+.cloud_enabled
+collector_running.flag
+timberwolf_workflow.yml

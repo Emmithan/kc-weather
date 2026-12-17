@@ -1,0 +1,11 @@
+herbie-data>=2024.5
+metpy>=1.6
+cfgrib
+eccodes
+xarray
+pandas
+numpy
+scipy
+matplotlib
+pillow
+requests

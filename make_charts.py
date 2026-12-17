@@ -1,0 +1,1103 @@
+#!/usr/bin/env python3
+"""
+Make charts from the data the sounding collector saved.
+
+Creates, inside the data folder:
+  charts/skewt_YYYYMMDDHH.png  - Skew-T: Topeka balloon vs. HRRR (at Topeka and Olathe)
+  dashboard.html               - Open in a browser: latest conditions, skew-T viewer,
+                                 HRRR-vs-balloon comparison over time, Olathe surface trends
+
+Usage:
+  python make_charts.py            # make any missing skew-Ts and rebuild the dashboard
+  python make_charts.py --force    # redraw every skew-T
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+warnings.filterwarnings("ignore")
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import metpy.calc as mpcalc
+import layman
+from metpy.plots import SkewT
+from metpy.units import units
+
+LOCAL_TZ = "America/Chicago"
+MODEL_COLORS = {"HRRR": "#ff9f1c", "RAP": "#e377c2", "RRFS": "#1f77b4", "GFS": "#2ca02c", "ECMWF": "#9467bd"}
+
+OBS_T, OBS_TD = "#d62728", "#2ca02c"
+HRRR_T, HRRR_TD = "#ff9f1c", "#17becf"
+OLA_T, OLA_TD = "#9467bd", "#8c564b"
+
+
+def read_profile(path: Path) -> pd.DataFrame | None:
+    if not path.exists():
+        return None
+    df = pd.read_csv(path)
+    df = df.dropna(subset=["pressure_hpa"]).sort_values("pressure_hpa", ascending=False)
+    return df
+
+
+def uv(df):
+    w = df.dropna(subset=["wind_dir_deg", "wind_speed_kt"])
+    rad = np.radians(w["wind_dir_deg"].values)
+    spd = w["wind_speed_kt"].values
+    return w["pressure_hpa"].values, -spd * np.sin(rad), -spd * np.cos(rad)
+
+
+def thin_by_pressure(p, *arrays, step=50):
+    """Keep about one value per `step` hPa so wind barbs don't overlap."""
+    keep, last = [], None
+    for i, pi in enumerate(p):
+        if last is None or last - pi >= step:
+            keep.append(i)
+            last = pi
+    return (p[keep],) + tuple(a[keep] for a in arrays)
+
+
+def fmt(v, unit="", nd=0):
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "–"
+    return f"{v:.{nd}f}{unit}"
+
+
+def draw_skewt(stamp: str, sdir: Path, summary: pd.DataFrame, out: Path, station="KTOP"):
+    from metpy.plots import Hodograph
+    from severe import severe_params, wind_components_kt
+
+    obs = read_profile(sdir / f"{station}_observed_{stamp}.csv")
+    hk = read_profile(sdir / f"HRRR_{station}_{stamp}_f00.csv")
+    ho = read_profile(sdir / f"HRRR_Olathe_{stamp}_f00.csv")
+    if obs is None and hk is None:
+        return False
+
+    fig = plt.figure(figsize=(15, 10.5), dpi=100)
+    skew = SkewT(fig, rotation=45, rect=(0.05, 0.20, 0.55, 0.74))
+    skew.ax.set_ylim(1050, 100)
+    skew.ax.set_xlim(-40, 40)
+    skew.plot_dry_adiabats(alpha=0.18, linewidth=0.8)
+    skew.plot_moist_adiabats(alpha=0.18, linewidth=0.8)
+    skew.plot_mixing_lines(alpha=0.18, linewidth=0.8)
+    skew.ax.axvline(0, color="#4a90d9", linestyle="--", linewidth=1, alpha=0.7)
+
+    def plot(df, ct, ctd, label, ls, lw):
+        d = df.dropna(subset=["temp_c"])
+        skew.plot(d["pressure_hpa"].values, d["temp_c"].values, ct, linestyle=ls, linewidth=lw, label=f"{label} temp")
+        d = df.dropna(subset=["dewpoint_c"])
+        skew.plot(d["pressure_hpa"].values, d["dewpoint_c"].values, ctd, linestyle=ls, linewidth=lw, label=f"{label} dew pt")
+
+    if ho is not None:
+        plot(ho, OLA_T, OLA_TD, "HRRR Olathe", ":", 1.6)
+    fc = sorted(sdir.glob(f"HRRR_{station}_{stamp}_f*.csv"), key=lambda q: int(q.stem.split("_f")[-1]))
+    fc = [q for q in fc if int(q.stem.split("_f")[-1]) > 0]
+    if fc:
+        lead = int(fc[-1].stem.split("_f")[-1])
+        plot(read_profile(fc[-1]), "#7f7f7f", "#b5b5b5", f"HRRR {lead} h fcst", "-.", 1.3)
+    if hk is not None:
+        plot(hk, HRRR_T, HRRR_TD, f"HRRR {station}", "--", 2)
+    if obs is not None:
+        plot(obs, OBS_T, OBS_TD, f"Balloon {station}", "-", 2.4)
+        from winter import wet_bulb
+        d = obs.dropna(subset=["temp_c", "dewpoint_c"])
+        d = d[d["pressure_hpa"] >= 400]
+        skew.plot(d["pressure_hpa"].values, wet_bulb(d["pressure_hpa"], d["temp_c"], d["dewpoint_c"]),
+                  color="#1f77b4", linewidth=1.3, label="Balloon wet bulb")
+        dg = obs.dropna(subset=["temp_c"])
+        dg = dg[(dg["temp_c"] <= -12) & (dg["temp_c"] >= -18)]
+        if len(dg):
+            skew.ax.axhspan(dg["pressure_hpa"].max(), dg["pressure_hpa"].min(), color="#4dabf7", alpha=0.12,
+                            label="Dendritic growth zone")
+        d = obs.dropna(subset=["temp_c", "dewpoint_c"])
+        try:
+            p = units.Quantity(d["pressure_hpa"].values, "hPa")
+            prof = mpcalc.parcel_profile(p, units.Quantity(d["temp_c"].values[0], "degC"),
+                                         units.Quantity(d["dewpoint_c"].values[0], "degC")).to("degC")
+            skew.plot(p, prof, "k", linewidth=1, alpha=0.6, label="Surface parcel")
+            skew.shade_cape(p, units.Quantity(d["temp_c"].values, "degC"), prof, alpha=0.2)
+            skew.shade_cin(p, units.Quantity(d["temp_c"].values, "degC"), prof,
+                           units.Quantity(d["dewpoint_c"].values, "degC"), alpha=0.15)
+        except Exception:
+            pass
+
+    if obs is not None:
+        p_, u, v = uv(obs)
+        p_, u, v = thin_by_pressure(p_, u, v)
+        skew.plot_barbs(p_, u, v, xloc=1.06, length=6, color=OBS_T)
+    if hk is not None:
+        p_, u, v = uv(hk)
+        p_, u, v = thin_by_pressure(p_, u, v)
+        skew.plot_barbs(p_, u, v, xloc=1.13, length=6, color=HRRR_T)
+    fig.text(0.598, 0.945, "Balloon", color=OBS_T, ha="center", fontsize=8.5, weight="bold")
+    fig.text(0.636, 0.945, "HRRR", color=HRRR_T, ha="center", fontsize=8.5, weight="bold")
+    skew.ax.set_xlabel("Temperature (°C)")
+    skew.ax.set_ylabel("Pressure (hPa)")
+    skew.ax.legend(loc="lower right", fontsize=8, framealpha=0.95)
+    label = label_for(pd.Timestamp(pd.to_datetime(stamp, format="%Y%m%d%H"), tz="UTC").isoformat())
+    fig.suptitle(f"Topeka balloon vs. HRRR analysis   {label}", fontsize=14, weight="bold", y=0.985)
+
+    # ---- Hodograph (0-10 km), colored by height
+    sev = {}
+    hax = fig.add_axes((0.72, 0.60, 0.26, 0.29))
+    spd = [df_.loc[(df_["height_m"] - df_["height_m"].iloc[0]) <= 10000, "wind_speed_kt"].max()
+           for df_ in (obs, hk) if df_ is not None and "wind_speed_kt" in df_]
+    rng = int(max(40, math.ceil((np.nanmax(spd) if spd else 40) / 10) * 10 + 10))
+    hodo = Hodograph(hax, component_range=rng)
+    hodo.add_grid(increment=20 if rng > 80 else 10, linewidth=0.6, alpha=0.5)
+    colors = ["#d62728", "#2ca02c", "#e6b800", "#17becf"]
+    for name, df_, ls, lw in (("Balloon", obs, "-", 2.2), ("HRRR", hk, "--", 1.6)):
+        if df_ is None:
+            continue
+        w = df_.dropna(subset=["wind_dir_deg", "wind_speed_kt", "height_m"])
+        w = w[(w["height_m"] - w["height_m"].iloc[0]) <= 10000]
+        if len(w) < 3:
+            continue
+        uu, vv = wind_components_kt(w)
+        hh = w["height_m"].values - w["height_m"].values[0]
+        for (lo, hi), c in zip(((0, 1000), (1000, 3000), (3000, 6000), (6000, 10000)), colors):
+            m = (hh >= lo) & (hh <= hi)
+            if m.sum() >= 2:
+                hax.plot(uu[m], vv[m], color=c, linestyle=ls, linewidth=lw)
+        from winter import winter_params
+        sev[name] = {**severe_params(df_), **winter_params(df_)}
+        rm_u, rm_v = sev[name].get("bunkers_rm_u"), sev[name].get("bunkers_rm_v")
+        if rm_u is not None:
+            hax.plot(rm_u, rm_v, marker="o" if name == "Balloon" else "s", ms=7, mfc="none",
+                     mec=OBS_T if name == "Balloon" else HRRR_T, mew=2)
+    hax.set_title("Hodograph (kt): solid = balloon, dashed = HRRR\n"
+                  "red 0–1 km, green 1–3, yellow 3–6, cyan 6–10\n○ / □ = Bunkers right mover",
+                  fontsize=8.5)
+    hax.tick_params(labelsize=8)
+
+    # ---- Parameter panel
+    pax = fig.add_axes((0.815, 0.13, 0.17, 0.43))
+    fig.text(0.70, 0.075, "* Bourgouin method on the wet-bulb profile:\n   the type the sounding supports IF precipitation falls.",
+             fontsize=8, color="#555")
+    pax.axis("off")
+    rows_def = [("SBCAPE / CIN", lambda q: f"{_i(q, 'sbcape')} / {_i(q, 'sbcin')}"),
+                ("MLCAPE / CIN", lambda q: f"{_i(q, 'mlcape')} / {_i(q, 'mlcin')}"),
+                ("MUCAPE", lambda q: _i(q, "mucape")),
+                ("SB / ML LCL (m)", lambda q: f"{_i(q, 'sb_lcl_m')} / {_i(q, 'ml_lcl_m')}"),
+                ("700–500 LR (°C/km)", lambda q: _f1(q, "lr_700_500")),
+                ("0–3 km LR (°C/km)", lambda q: _f1(q, "lr_0_3km")),
+                ("0–1 / 0–6 km shear (kt)", lambda q: f"{_i(q, 'shear_0_1km')} / {_i(q, 'shear_0_6km')}"),
+                ("0–1 / 0–3 km SRH", lambda q: f"{_i(q, 'srh_0_1km')} / {_i(q, 'srh_0_3km')}"),
+                ("Bunkers RM", lambda q: f"{_i(q, 'bunkers_rm_dir')}° @ {_i(q, 'bunkers_rm_kt')} kt"),
+                ("STP (fixed)", lambda q: _f1(q, "stp")),
+                ("SCP", lambda q: _f1(q, "scp")),
+                ("WINTER: precip type*", lambda q: q.get("ptype_sounding", "–")),
+                ("Warm aloft / refreeze (J/kg)", lambda q: f"{_i(q, 'warm_area_aloft')} / {_i(q, 'refreeze_area')}"),
+                ("Wet-bulb 0 height (ft)", lambda q: _i({"x": q.get("wbz_m", np.nan) * 3.281}, "x")),
+                ("Max wet bulb aloft (°C)", lambda q: _f1(q, "max_tw_aloft_c")),
+                ("DGZ depth (m) / RH (%)", lambda q: f"{_i(q, 'dgz_depth_m')} / {_i(q, 'dgz_rh')}"),
+                ("Kuchera snow ratio", lambda q: _f1(q, "kuchera_ratio"))]
+    cols = [c for c in ("Balloon", "HRRR") if c in sev]
+    if cols:
+        tbl = pax.table(cellText=[[fn(sev[c]) for c in cols] for _, fn in rows_def],
+                        rowLabels=[r for r, _ in rows_def], colLabels=cols, loc="center", cellLoc="center")
+        tbl.auto_set_font_size(False)
+        tbl.set_fontsize(8.5)
+        tbl.scale(1, 1.3)
+
+    # ---- Numbers box under the chart
+    valid = pd.Timestamp(pd.to_datetime(stamp, format="%Y%m%d%H"), tz="UTC").isoformat()
+    rows = []
+    for src, pt, name in (("observed", station, "Balloon " + station), ("HRRR", station, "HRRR " + station),
+                          ("HRRR", "Olathe", "HRRR Olathe")):
+        r = summary[(summary.valid_utc == valid) & (summary.source == src) & (summary.point == pt)]
+        if src == "HRRR":
+            r = r[r.fxx == 0]
+        if len(r):
+            r = r.iloc[0]
+            ft = lambda k: r.get(k) * 3.281 if pd.notna(r.get(k)) else np.nan
+            rows.append([name, fmt(r.get("precipitable_water_in"), '"', 2), fmt(ft("freezing_level_m_agl"), " ft"),
+                         fmt(r.get("max_temp_aloft_c"), "°C", 1), fmt(r.get("t850_c"), "°C", 1),
+                         fmt(r.get("t500_c"), "°C", 1), fmt(r.get("z500_m"), " m")])
+    if rows:
+        ax = fig.add_axes((0.05, 0.02, 0.55, 0.11))
+        ax.axis("off")
+        tbl = ax.table(cellText=rows, colLabels=["", "PW", "Freezing lvl", "Max T aloft", "850 T", "500 T", "500 hgt"],
+                       loc="center", cellLoc="center")
+        tbl.auto_set_font_size(False)
+        tbl.set_fontsize(9)
+        tbl.scale(1, 1.4)
+    fig.savefig(out, facecolor="white")
+    plt.close(fig)
+    return True
+
+
+def _i(q, k):
+    v = q.get(k)
+    return "–" if v is None or (isinstance(v, float) and math.isnan(v)) else f"{v:.0f}"
+
+
+def _f1(q, k):
+    v = q.get(k)
+    return "–" if v is None or (isinstance(v, float) and math.isnan(v)) else f"{v:.1f}"
+
+
+def draw_models_skewt(stamp: str, sdir: Path, out: Path, station="KTOP", lead=24) -> bool:
+    """Balloon vs. every model's forecast from about `lead` hours earlier (temps solid, dew points dashed)."""
+    obs = read_profile(sdir / f"{station}_observed_{stamp}.csv")
+    curves = []
+    for mn, color in MODEL_COLORS.items():
+        files = {int(q.stem.split("_f")[-1]): q for q in sdir.glob(f"{mn}_{station}_{stamp}_f*.csv")}
+        if not files:
+            continue
+        L = min(files, key=lambda k: (abs(k - lead), -k))
+        curves.append((mn, color, L, read_profile(files[L])))
+    if obs is None or not curves:
+        return False
+    fig = plt.figure(figsize=(10, 9.5), dpi=110)
+    skew = SkewT(fig, rotation=45, rect=(0.08, 0.08, 0.86, 0.84))
+    skew.ax.set_ylim(1050, 100)
+    skew.ax.set_xlim(-40, 40)
+    skew.plot_dry_adiabats(alpha=0.15, linewidth=0.8)
+    skew.plot_moist_adiabats(alpha=0.15, linewidth=0.8)
+    skew.plot_mixing_lines(alpha=0.15, linewidth=0.8)
+    skew.ax.axvline(0, color="#4a90d9", linestyle="--", linewidth=1, alpha=0.7)
+    for mn, color, L, df in curves:
+        d = df.dropna(subset=["temp_c"])
+        skew.plot(d["pressure_hpa"].values, d["temp_c"].values, color=color, linewidth=1.4, label=f"{mn} ({L} h fcst)")
+        d = df.dropna(subset=["dewpoint_c"])
+        skew.plot(d["pressure_hpa"].values, d["dewpoint_c"].values, color=color, linewidth=1.2, linestyle="--")
+    d = obs.dropna(subset=["temp_c"])
+    skew.plot(d["pressure_hpa"].values, d["temp_c"].values, "k", linewidth=2.6, label=f"Balloon {station}")
+    d = obs.dropna(subset=["dewpoint_c"])
+    skew.plot(d["pressure_hpa"].values, d["dewpoint_c"].values, "k", linewidth=2.2, linestyle="--")
+    skew.ax.set_xlabel("Temperature (°C)   ·   solid = temperature, dashed = dew point")
+    skew.ax.set_ylabel("Pressure (hPa)")
+    skew.ax.legend(loc="lower right", fontsize=9, framealpha=0.95)
+    label = label_for(pd.Timestamp(pd.to_datetime(stamp, format="%Y%m%d%H"), tz="UTC").isoformat())
+    fig.suptitle(f"All models vs. Topeka balloon   {label}", fontsize=13, weight="bold", y=0.975)
+    fig.savefig(out, facecolor="white")
+    plt.close(fig)
+    return True
+
+
+# --------------------------------------------------------------------------
+DASH_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1720">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Timberwolf Wx">
+<title>Timberwolf Wx</title>
+<meta name="description" content="Five models, graded against real weather balloons and airport observations. Olathe and Gardner, Kansas.">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#0f1720;--card:#17212c;--line:#263445;--text:#e6edf3;--muted:#8ea0b4;--obs:#ff6b6b;--hrrr:#ffb347;--ola:#b197fc;--good:#51cf66}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{padding:20px 28px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+h1{margin:0;font-size:22px}h2{font-size:16px;margin:0 0 12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+.muted{color:var(--muted)}main{padding:20px 28px;display:grid;gap:20px;grid-template-columns:repeat(12,1fr)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.c12{grid-column:span 12}.c7{grid-column:span 7}.c5{grid-column:span 5}.c6{grid-column:span 6}
+@media(max-width:1000px){.c7,.c5,.c6{grid-column:span 12}}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.stat{background:#0f1720;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat .v{font-size:24px;font-weight:700}.stat .l{font-size:12px;color:var(--muted)}
+select{background:#0f1720;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:14px}
+img.skewt{width:100%;border-radius:8px;margin-top:10px;background:#fff}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}th{color:var(--muted);font-weight:600}
+.pos{color:var(--obs)}.neg{color:#74c0fc}.chart{position:relative;height:280px}
+.btn{background:#0f1720;color:var(--text);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-size:14px;cursor:pointer;margin-right:6px}
+.btn.on{background:#263445;border-color:#8ea0b4}
+.day{background:#0f1720;border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;text-align:center}
+.day:hover,.day.on{border-color:#8ea0b4}
+.day .ic{font-size:38px;line-height:1.2}.day .hi{font-size:22px;font-weight:700}.day .lo{color:var(--muted);font-size:16px}
+.day .sm{font-size:12px;color:var(--muted);min-height:32px}.day .pop{font-size:13px;color:#74c0fc}
+.hr{min-width:62px;text-align:center;background:#0f1720;border:1px solid var(--line);border-radius:10px;padding:8px 4px}
+.hr .t{font-size:13px;font-weight:700}.hr .i{font-size:24px;line-height:1.4}.hr .v{font-size:16px;font-weight:700}.hr .p{font-size:11px;color:#74c0fc;min-height:14px}
+#hrTable td,#hrTable th{white-space:nowrap}#hrTable th{position:sticky;top:0;background:var(--card)}
+#simMap{width:100%;aspect-ratio:1/1;border-radius:10px;border:1px solid var(--line);background:#0b1118}
+.simwrap{display:grid;grid-template-columns:minmax(0,620px) minmax(260px,1fr);gap:18px;align-items:start}
+.simside{display:flex;flex-direction:column;gap:12px}
+.simside .simread{grid-template-columns:1fr;margin-top:0}
+#simSlider{-webkit-appearance:none;appearance:none;height:6px;border-radius:3px;background:#263445;outline:none}
+#simSlider::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:#ffb347;border:2px solid #0f1720;cursor:pointer}
+#simSlider::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#ffb347;border:2px solid #0f1720;cursor:pointer}
+.leaflet-tooltip.simlbl{background:rgba(15,23,32,.85);color:#e6edf3;border:1px solid #8ea0b4;border-radius:6px;padding:1px 6px;font-size:12px;box-shadow:none}
+.leaflet-tooltip.simlbl::before{display:none}
+.leaflet-container{font:13px system-ui,Segoe UI,sans-serif}
+.simbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.simbar .btn{margin-right:0}.btn:disabled{opacity:.35;cursor:default}
+#simSlider{flex:1;min-width:200px;accent-color:#ffb347}
+.legend{display:flex;align-items:center;gap:2px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.legend span.sw{display:inline-block;width:20px;height:10px}
+.simread{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px;margin-top:10px}
+@media(max-width:900px){.simwrap{grid-template-columns:1fr}}
+.now{background:#0f1720;border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;gap:18px;align-items:center}
+.now .big{font-size:52px;font-weight:700;line-height:1}.now .ic{font-size:56px}
+@media(max-width:700px){
+  header{padding:14px 16px} main{padding:12px;gap:12px} .card{padding:14px;border-radius:10px}
+  h1{font-size:19px} h2{font-size:13px}
+  #fcDays{display:flex !important;overflow-x:auto;gap:8px;scroll-snap-type:x mandatory;padding-bottom:6px}
+  #fcDays .day{flex:0 0 132px;scroll-snap-align:start}
+  .now{padding:12px;gap:12px} .now .big{font-size:42px} .now .ic{font-size:44px}
+  [style*="grid-template-columns:minmax(0"]{grid-template-columns:1fr !important}
+  .chart{height:240px !important} .stats{grid-template-columns:repeat(auto-fill,minmax(105px,1fr))}
+  .stat .v{font-size:19px} table{font-size:12px} th,td{padding:5px 6px}
+  select{font-size:13px}
+}
+details.why{margin:14px 28px 0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 16px}
+details.why summary{cursor:pointer;font-weight:600;color:#ffb347}
+details.why p{margin:8px 0 2px;line-height:1.55;max-width:900px}
+@media(max-width:700px){details.why{margin:10px 12px 0}}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#263445;margin-right:4px}
+</style></head><body>
+<header>
+  <div style="display:flex;align-items:center;gap:12px">
+    <img src="icons/icon-192.png" alt="" style="width:40px;height:40px;border-radius:10px">
+    <div><h1>Timberwolf Wx</h1>
+      <div class="muted" style="font-size:14px">Five models, graded against real weather balloons and airport observations.</div></div>
+  </div>
+  <div class="muted" style="font-size:13px">Olathe &amp; Gardner, KS · updated __UPDATED__</div>
+</header>
+<details class="why">
+  <summary>Why Timberwolf Wx?</summary>
+  <p>Most weather apps show one computer model's guess. Timberwolf Wx runs <b>five models side by side</b>
+  (HRRR, RRFS, RAP, GFS and ECMWF) and checks every one of them against what really happened:
+  the <b>Topeka weather balloon</b> launched twice a day, and <b>hourly reports from the Olathe and New Century airports</b>.
+  So you can see which forecast has actually been getting it right lately, and how much to trust today's.</p>
+</details>
+<main>
+<section class="c12" id="alertBox" style="display:none"></section>
+
+<section class="card c12"><h2>Right now</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px" id="nowCards"></div>
+</section>
+
+<section class="card c12"><h2>7-day forecast</h2>
+<div style="margin-bottom:12px"><span id="fcBtns"></span> <span class="muted" id="fcMeta" style="margin-left:8px"></span></div>
+<div id="fcDays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px"></div>
+<div id="fcDetail" class="stat" style="margin-top:12px;display:none;font-size:15px;line-height:1.5"></div>
+<h2 style="margin-top:22px">Hour by hour: <span id="hrTitle" style="color:var(--text)"></span></h2>
+<div id="hrStrip" style="display:flex;gap:4px;overflow-x:auto;padding-bottom:8px"></div>
+<div class="chart" style="height:320px;margin-top:8px"><canvas id="hrChart"></canvas></div>
+<div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="hrTable"></table></div>
+</section>
+
+<section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
+<div class="simbar"><span class="muted">Model</span> <span id="simModels"></span></div>
+<div class="simbar"><span class="muted">Map</span> <span id="simLayers"></span></div>
+<div class="simbar"><button class="btn" id="simPlay" style="min-width:84px">▶ Play</button>
+  <input type="range" id="simSlider" min="0" max="0" value="0">
+  <select id="simSpeed"><option value="900">Slow</option><option value="500" selected>Normal</option><option value="250">Fast</option></select></div>
+<div class="simwrap">
+  <div id="simMap"></div>
+  <div class="simside">
+    <div id="simTime" style="font-size:20px;font-weight:700"></div>
+    <div id="simLegend" class="legend"></div>
+    <div class="simread" id="simRead"></div>
+    <div class="muted" id="simNote" style="font-size:12px"></div>
+  </div>
+</div>
+</section>
+
+<section class="card c12"><h2>HRRR analysis at Olathe (last balloon time: <span id="sfcTime"></span>)</h2><div class="stats" id="stats"></div></section>
+
+<section class="card c7"><h2>Skew-T</h2>
+<select id="pick"></select> <select id="view"><option value="">HRRR detail</option><option value="models_">All models (24 h forecast)</option></select>
+<img class="skewt" id="skewt" alt="Skew-T chart">
+</section>
+
+<section class="card c5"><h2>How close was HRRR? (HRRR Topeka − balloon)</h2>
+<div class="muted" style="margin-bottom:8px">Positive = HRRR too warm / too moist / too high. Averages over all saved soundings.</div>
+<table id="bias"></table>
+<div class="chart" style="margin-top:16px"><canvas id="errChart"></canvas></div>
+</section>
+
+<section class="card c12"><h2>HRRR accuracy by lead time (Topeka, vs. balloon)</h2>
+<div class="muted" style="margin-bottom:8px">Average size of the miss (|HRRR − balloon|) for forecasts made this many hours before launch. 0 h = analysis. Lower is better.</div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:20px">
+<div style="overflow-x:auto"><table id="lead"></table></div>
+<div class="chart"><canvas id="leadChart"></canvas></div></div>
+</section>
+
+<section class="card c12"><h2>HRRR surface forecasts vs. airport observations (KOJC Olathe, KIXD New Century)</h2>
+<div class="muted" style="margin-bottom:8px">Average miss by lead time. Gust is compared with the reported gust, or the steady wind when no gust was reported. Precip type = how often HRRR's type matched the airport's. QPF = forecast precip from run start vs. what the airport measured.</div>
+<div style="overflow-x:auto"><table id="sfcLead"></table></div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin-top:16px">
+<div class="chart"><canvas id="sfcLeadChart"></canvas></div>
+<div><div class="muted" style="margin-bottom:6px">Latest check (HRRR analysis vs. airport report)</div><div style="overflow-x:auto"><table id="sfcLatest"></table></div></div>
+</div></section>
+
+<section class="card c12"><h2>48-hour outlook for Olathe</h2>
+<div class="muted" style="margin-bottom:8px">From the newest model runs, every 6 hours. Snow = 6-hour QPF × snow fraction (from the model's precip type, or the sounding's when the model shows none) × ratio (10:1 or Kuchera). Times are Central.</div>
+<div class="muted" style="margin-bottom:8px">Model: <select id="olModel"></select> <span id="olRun"></span></div>
+<div class="stats" id="olTotals" style="margin-bottom:14px"></div>
+<div class="chart" style="height:300px"><canvas id="olChart"></canvas></div>
+<div style="overflow-x:auto;margin-top:14px"><table id="olTable"></table></div>
+</section>
+
+<section class="card c12"><h2>Model scoreboard (average miss; lower is better)</h2>
+<div class="muted" style="margin-bottom:8px">Upper air: each model at Topeka vs. the balloon. Surface: each model at KOJC/KIXD vs. the airport reports. Best model in each column is highlighted.</div>
+<div class="muted" style="margin-bottom:8px">Lead time: <select id="sbLead"></select></div>
+<div style="overflow-x:auto"><table id="board"></table></div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin-top:16px">
+<div class="chart"><canvas id="sb850"></canvas></div><div class="chart"><canvas id="sbT2"></canvas></div></div>
+</section>
+
+<section class="card c12"><h2>Severe-weather parameters (Topeka)</h2>
+<div class="muted" style="margin-bottom:8px">Balloon vs. HRRR analysis and HRRR forecasts. Fixed-layer STP/SCP. Shading: yellow = worth watching, red = significant (rough SPC-style rules of thumb).</div>
+<div class="muted" style="margin-bottom:8px">Show: <select id="svSrc"><option value="observed">Balloon</option></select></div>
+<div style="overflow-x:auto"><table id="severe"></table></div>
+</section>
+
+<section class="card c12"><h2>Winter-weather diagnosis (Topeka sounding vs. what fell at KOJC)</h2>
+<div class="muted" style="margin-bottom:8px">Sounding precip type = Bourgouin energy method on the wet-bulb profile; it's the type the profile supports <i>if</i> precipitation falls. KOJC column = the Olathe airport's weather at that time. Kuchera ratio = snow-to-liquid ratio (10 = 10:1).</div>
+<div class="muted" style="margin-bottom:8px">Show: <select id="wxSrc"><option value="observed">Balloon</option></select></div>
+<div style="overflow-x:auto"><table id="winter"></table></div>
+</section>
+
+<section class="card c6"><h2>850 & 500 mb temperature</h2><div class="chart"><canvas id="upperChart"></canvas></div></section>
+<section class="card c6"><h2>Olathe surface (HRRR)</h2><div class="chart"><canvas id="sfcChart"></canvas></div></section>
+
+<section class="card c12"><h2>All soundings</h2><div style="overflow-x:auto"><table id="all"></table></div></section>
+</main>
+<script>
+const SUMMARY = __SUMMARY__;
+const SURFACE = __SURFACE__;
+const STAMPS = __STAMPS__;
+const MODELS = __MODELS__;
+const OBSWX = __OBSWX__;
+const OUTLOOK = __OUTLOOK__;
+const NWS = __NWS__;
+const NOWOBS = __NOWOBS__;
+const ALERTS = __ALERTS__;
+const SIM = __SIM__;
+const SIMLEG = __SIMLEG__;
+const SURFVER = __SURFVER__;
+Chart.defaults.color = '#8ea0b4'; Chart.defaults.borderColor = '#263445';
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const f = (v, d=0) => (v === null || v === undefined || Number.isNaN(v)) ? '–' : Number(v).toFixed(d);
+
+// ---- latest surface
+const isH = r => (r.model ?? 'HRRR') === 'HRRR';
+const SFC_H = SURFACE.filter(r => isH(r) && Number(r.fxx) === 0);
+const s = SFC_H[SFC_H.length - 1];
+if (s) {
+  document.getElementById('sfcTime').textContent = s.label;
+  const ptype = [['ptype_rain','Rain'],['ptype_snow','Snow'],['ptype_freezing_rain','Frz rain'],['ptype_sleet','Sleet']]
+      .filter(([k]) => s[k] >= 1).map(([,n]) => n).join(', ') || 'None';
+  const items = [
+    [f(s.temp_2m_f) + '°F','Temperature'],[f(s.dewpoint_2m_f) + '°F','Dew point'],[f(s.rh_2m_pct) + '%','Humidity'],
+    [f(s.feels_like_f) + '°F','Feels like'],[f(s.wind_dir_10m_deg) + '° @ ' + f(s.wind_speed_10m_mph),'Wind (mph)'],
+    [f(s.wind_gust_mph),'Gusts (mph)'],[f(s.mslp_hpa,1),'MSLP (mb)'],[ptype,'Precip type'],
+    [f(s.cloud_total_pct) + '%','Cloud cover'],[f(s.precipitable_water_in,2) + '"','Precip. water'],
+    [f(s.sbcape_jkg),'SBCAPE (J/kg)'],[f(s.visibility_mi,1) + ' mi','Visibility']];
+  document.getElementById('stats').innerHTML = items.map(([v,l]) => `<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+}
+
+// ---- plain-language: right now + 7-day forecast
+const icon = (txt, day=true) => { const t = (txt || '').toLowerCase();
+  if (t.includes('thunder')) return '⛈️'; if (t.includes('freezing') || t.includes('sleet') || t.includes('ice')) return '🧊';
+  if (t.includes('snow') || t.includes('flurr')) return '🌨️'; if (t.includes('rain') || t.includes('shower') || t.includes('drizzle')) return '🌧️';
+  if (t.includes('fog') || t.includes('haze') || t.includes('mist')) return '🌫️';
+  if (t.includes('partly') || t.includes('mostly sunny') || t.includes('mostly clear')) return day ? '⛅' : '☁️';
+  if (t.includes('cloudy') || t.includes('overcast')) return '☁️';
+  if (t.includes('wind') || t.includes('breezy') || t.includes('blustery')) return '💨';
+  if (t.includes('sunny') || t.includes('clear') || t.includes('fair')) return day ? '☀️' : '🌙';
+  return day ? '🌤️' : '🌙'; };
+const ago = iso => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} h ago` : `${Math.round(m/1440)} d ago`; };
+const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(d / 22.5) % 16];
+// ---- alerts banner
+(() => { const al = (ALERTS.alerts || []); if (!al.length) return;
+  const st = {warning:['#5c1f24','#ff6b6b','⚠️'], watch:['#4a3a12','#ffb347','🔶'], advisory:['#3b3a14','#ffd43b','🟡'], info:['#1d3349','#74c0fc','ℹ️']};
+  const box = document.getElementById('alertBox'); box.style.display = 'block';
+  box.innerHTML = al.map(a => { const [bg, fg, ic] = st[a.level] || st.info;
+    return `<div style="background:${bg};border:1px solid ${fg};border-radius:12px;padding:12px 16px;margin-bottom:10px">
+      <div style="font-weight:700;color:${fg};font-size:16px">${ic} ${a.title}</div>
+      <div style="margin-top:4px">${a.message}</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">${a.source}${a.until ? ' · until ' + new Date(a.until).toLocaleString('en-US', {timeZone:'America/Chicago', weekday:'short', hour:'numeric', minute:'2-digit'}) : ''}</div></div>`; }).join('') +
+    `<div class="muted" style="font-size:12px">Alerts checked ${ago(ALERTS.checked)}</div>`; })();
+
+(() => {
+  const el = document.getElementById('nowCards');
+  const places = ['Olathe', 'Gardner'].filter(n => NOWOBS[n]);
+  if (!places.length) { el.innerHTML = '<div class="muted">No airport observation yet (needs internet when the dashboard is built).</div>'; return; }
+  el.innerHTML = places.map(n => { const o = NOWOBS[n]; const hr = new Date(o.time).getHours(); const isDay = hr >= 7 && hr < 18;
+    const wind = o.wind_mph == null ? '–' : o.wind_mph === 0 ? 'Calm' : `${compass(o.wind_dir)} ${o.wind_mph} mph` + (o.gust_mph ? `, gusts ${o.gust_mph}` : '');
+    return `<div class="now"><div class="ic">${icon(o.text, isDay)}</div><div>
+      <div style="font-size:15px;color:var(--muted)">${n} <span style="font-size:12px">(${o.station})</span></div>
+      <div class="big">${o.temp_f ?? '–'}°</div>
+      <div style="font-size:16px;margin-top:4px">${o.text || ''}${o.feels_f != null && o.feels_f !== o.temp_f ? ` · feels like ${o.feels_f}°` : ''}</div>
+      <div class="muted" style="font-size:13px;margin-top:6px">Wind ${wind} · Dew pt ${o.dewpoint_f ?? '–'}° · Humidity ${o.rh ?? '–'}% · Visibility ${o.vis_mi ?? '–'} mi · ${o.pressure_inhg ?? '–'} in</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">${o.station_name}, observed ${ago(o.time)}</div></div></div>`; }).join('');
+})();
+(() => {
+  const places = ['Olathe', 'Gardner'].filter(n => NWS[n] && NWS[n].periods && NWS[n].periods.length);
+  const btns = document.getElementById('fcBtns');
+  if (!places.length) { document.getElementById('fcMeta').textContent = 'No forecast yet (needs internet when the dashboard is built).'; return; }
+  const dateKey = iso => new Date(iso).toLocaleDateString('en-CA', {timeZone:'America/Chicago'});
+  // what the models say, per Central date, from the 48 h outlook (Olathe)
+  const modelLine = key => { const parts = [];
+    Object.entries(OUTLOOK).forEach(([mn, o]) => { const rs = o.rows.filter(r => dateKey(r.valid_utc) === key); if (rs.length < 2) return;
+      const temps = rs.map(r => r.temp_f).filter(v => v != null); const q = rs.reduce((a, r) => a + (r.qpf_step_in || 0), 0);
+      const sn = rs.reduce((a, r) => a + (r.snowk_step_in || 0), 0);
+      parts.push(`<b style="color:${MODELS[mn]}">${mn}</b> ${Math.round(Math.max(...temps))}°/${Math.round(Math.min(...temps))}°` +
+        (q >= 0.01 ? `, ${q.toFixed(2)}" precip` : ', dry') + (sn >= 0.1 ? `, ${sn.toFixed(1)}" snow` : '')); });
+    return parts.length ? `<div style="font-size:11px;margin-top:8px;text-align:left;line-height:1.5">${parts.join('<br>')}</div>` : ''; };
+  const render = name => {
+    btns.querySelectorAll('.btn').forEach(b => b.classList.toggle('on', b.dataset.n === name));
+    const fc = NWS[name]; const ps = fc.periods;
+    document.getElementById('fcMeta').textContent = `National Weather Service (${fc.office || 'EAX'}) · updated ${ago(fc.updated)}` +
+      (Object.keys(OUTLOOK).length ? ' · colored lines = your model outlook (6-hourly points at Olathe)' : '');
+    const days = []; let cur = null;
+    ps.forEach(p => { const k = dateKey(p.start);
+      if (!cur || cur.key !== k) { cur = {key: k, name: p.is_day ? p.name : (days.length ? p.name : 'Tonight'), day: null, night: null}; days.push(cur); }
+      if (p.is_day) cur.day = p; else cur.night = p; });
+    // a night period belongs with the day before it for display: shift lows onto the right card
+    const cards = days.map((d, i) => { const main = d.day || d.night; const lo = d.night;
+      const pop = Math.max(d.day?.pop ?? 0, d.night?.pop ?? 0);
+      return {key: d.key, title: d.day ? (i === 0 && d.day.name !== 'Today' ? d.day.name : d.day.name.replace('This Afternoon', 'Today')) : 'Tonight',
+        ic: icon(main.short, !!d.day), short: main.short, hi: d.day?.temp_f, lo: lo?.temp_f, pop, wind: main.wind,
+        detail: [d.day, d.night].filter(Boolean).map(p => `<b>${p.name}:</b> ${p.detail}`).join('<br><br>')}; });
+    const el = document.getElementById('fcDays');
+    const dlabel = (k, withDay) => new Date(k + 'T12:00:00').toLocaleDateString('en-US', withDay ? {weekday: 'short', month: 'short', day: 'numeric'} : {month: 'short', day: 'numeric'});
+    el.innerHTML = cards.map((c, i) => `<div class="day" data-i="${i}"><div style="font-weight:700">${c.title}</div>
+      <div class="muted" style="font-size:12px;margin-top:1px">${dlabel(c.key, /today|tonight|night|afternoon/i.test(c.title))}</div>
+      <div class="ic">${c.ic}</div><div class="sm">${c.short}</div>
+      <div><span class="hi">${c.hi != null ? c.hi + '°' : ''}</span> <span class="lo">${c.lo != null ? c.lo + '°' : ''}</span></div>
+      <div class="pop">${c.pop ? '💧 ' + c.pop + '%' : '&nbsp;'}</div><div class="muted" style="font-size:12px">${c.wind}</div>
+      ${i < 3 ? modelLine(c.key) : ''}</div>`).join('');
+    const det = document.getElementById('fcDetail');
+    el.querySelectorAll('.day').forEach(d => d.onclick = () => { el.querySelectorAll('.day').forEach(x => x.classList.remove('on'));
+      d.classList.add('on'); det.style.display = 'block'; det.innerHTML = cards[d.dataset.i].detail;
+      renderHourly(name, cards[d.dataset.i], Number(d.dataset.i) === 0); });
+    det.style.display = 'none';
+    el.querySelector('.day')?.classList.add('on');
+    if (cards.length) renderHourly(name, cards[0], true);
+  };
+  let hrChart;
+  const renderHourly = (name, card, first) => {
+    const all = (NWS[name].hourly || []);
+    const now = Date.now();
+    const rows = first ? all.filter(r => new Date(r.time) >= now - 3600e3).slice(0, 24) : all.filter(r => dateKey(r.time) === card.key);
+    const hl = iso => new Date(iso).toLocaleString('en-US', {timeZone:'America/Chicago', hour:'numeric'});
+    document.getElementById('hrTitle').textContent = `${name}, ${first ? 'next 24 hours' : card.title + ' ' + new Date(card.key + 'T12:00:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric'})}`;
+    if (!rows.length) { document.getElementById('hrStrip').innerHTML = '<span class="muted">No hourly data for this day.</span>';
+      document.getElementById('hrTable').innerHTML = ''; if (hrChart) hrChart.destroy(); return; }
+    document.getElementById('hrStrip').innerHTML = rows.map((r, i) => `<div class="hr"><div class="t">${i === 0 && first ? 'Now' : hl(r.time)}</div>
+      <div class="i">${icon(r.short, r.is_day)}</div><div class="v">${r.temp_f}°</div><div class="p">${r.pop ? '💧' + r.pop + '%' : ''}</div></div>`).join('');
+    // model temps from the outlook, placed at the nearest hour
+    const modelSets = Object.entries(OUTLOOK).map(([mn, o]) => ({label: `${mn} temp (6-hourly)`, type: 'line', showLine: false,
+      pointRadius: 5, pointStyle: 'rectRot', borderColor: MODELS[mn], backgroundColor: MODELS[mn], yAxisID: 'y',
+      data: rows.map(r => { const m = o.rows.find(x => Math.abs(new Date(x.valid_utc) - new Date(r.time)) < 1800e3); return m ? m.temp_f : null; })}))
+      .filter(d => d.data.some(v => v !== null));
+    if (hrChart) hrChart.destroy();
+    hrChart = new Chart(document.getElementById('hrChart'), {data: {labels: rows.map(r => hl(r.time)), datasets: [
+      {type:'line', label:'Temp (°F)', data: rows.map(r => r.temp_f), borderColor: css('--obs'), backgroundColor: css('--obs'), tension:.35, yAxisID:'y', pointRadius:2},
+      {type:'line', label:'Feels like (°F)', data: rows.map(r => r.feels_f), borderColor:'#74c0fc', borderDash:[5,4], tension:.35, yAxisID:'y', pointRadius:0},
+      {type:'line', label:'Dew point (°F)', data: rows.map(r => r.dewpoint_f), borderColor: css('--good'), tension:.35, yAxisID:'y', pointRadius:0},
+      ...modelSets,
+      {type:'bar', label:'Precip chance (%)', data: rows.map(r => r.pop ?? 0), backgroundColor:'rgba(116,192,252,.45)', yAxisID:'y2', barPercentage:.9},
+      {type:'line', label:'Cloud cover (%)', data: rows.map(r => r.sky), borderColor:'rgba(173,181,189,.6)', backgroundColor:'rgba(173,181,189,.12)', fill:true, tension:.35, yAxisID:'y2', pointRadius:0}]},
+      options: {maintainAspectRatio:false, interaction:{mode:'index', intersect:false}, plugins:{legend:{position:'bottom'}},
+        scales: {y:{title:{display:true,text:'°F'}}, y2:{position:'right', min:0, max:100, grid:{display:false}, title:{display:true,text:'%'}}}}});
+    const amt = r => { const parts = [];
+      if (r.snow_in >= 0.05) parts.push(`${r.snow_in.toFixed(1)}" snow`); if (r.ice_in >= 0.01) parts.push(`${r.ice_in.toFixed(2)}" ice`);
+      if (!parts.length) parts.push(`${(r.qpf_in ?? 0).toFixed(2)}"`); return parts.join(', '); };
+    document.getElementById('hrTable').innerHTML = '<tr><th>Time</th><th>Conditions</th><th>Temp</th><th>Feels like</th><th>Precip</th><th>Amount</th><th>Cloud cover</th><th>Dew point</th><th>Humidity</th><th>Wind</th><th>Gusts</th></tr>' +
+      rows.map(r => `<tr><td>${new Date(r.time).toLocaleString('en-US', {timeZone:'America/Chicago', weekday:'short', hour:'numeric', minute:'2-digit'})}</td>
+        <td style="text-align:left">${icon(r.short, r.is_day)} ${r.short}</td><td>${r.temp_f}°F</td><td>${r.feels_f ?? '–'}°F</td>
+        <td style="color:#74c0fc">${r.pop ?? 0}%</td><td style="color:#74c0fc">${amt(r)}</td><td>${r.sky ?? '–'}%</td><td>${r.dewpoint_f ?? '–'}°F</td>
+        <td>${r.rh != null ? Math.round(r.rh) + '%' : '–'}</td><td>${r.wind_mph ?? '–'} mph ${compass(r.wind_dir)}</td><td>${r.gust_mph ? r.gust_mph + ' mph' : '–'}</td></tr>`).join('');
+  };
+  btns.innerHTML = places.map(n => `<button class="btn" data-n="${n}">${n}</button>`).join('');
+  btns.querySelectorAll('.btn').forEach(b => b.onclick = () => render(b.dataset.n));
+  render(places[0]);
+})();
+
+// ---- simulation window
+(() => {
+  const ms = Object.keys(SIM.models || {});
+  if (!ms.length || typeof L === 'undefined') { document.getElementById('simTime').textContent = 'No simulation yet. Run: python simulate.py'; return; }
+  const [s, w, n, e] = SIM.bounds, bounds = [[s, w], [n, e]];
+  // Show a view a bit smaller than the data, so the frames' straight edges stay just out of sight
+  const dLat = (n - s) * 0.07, dLon = (e - w) * 0.07;
+  const view = [[s + dLat, w + dLon], [n - dLat, e - dLon]];
+  const my = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+  const ratio = (my(view[1][0]) - my(view[0][0])) / ((view[1][1] - view[0][1]) * Math.PI / 180);
+  const mapEl = document.getElementById('simMap'); mapEl.style.aspectRatio = `1 / ${ratio.toFixed(4)}`;
+  const map = L.map('simMap', {zoomSnap: 0, zoomDelta: 0.5, maxBounds: view, maxBoundsViscosity: 1.0,
+    attributionControl: true});
+  const fit = () => { map.setMinZoom(0); map.fitBounds(view, {padding: [0, 0], animate: false}); map.setMinZoom(map.getZoom()); };
+  fit(); map.setMaxZoom(11);
+  const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+  L.tileLayer(esri + 'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16,
+    attribution: 'Map: Esri, HERE, Garmin, &copy; OpenStreetMap contributors'}).addTo(map);
+  map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
+  L.tileLayer(esri + 'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {pane: 'labels', maxZoom: 16}).addTo(map);
+  new ResizeObserver(() => { map.invalidateSize(); if (map.getZoom() <= map.getMinZoom() + 0.01) fit(); }).observe(mapEl);
+  const pin = (ll, name, dir) => L.circleMarker(ll, {radius: 5, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'})
+    .bindTooltip(name, {permanent: true, direction: dir, className: 'simlbl', offset: dir === 'left' ? [-6, 0] : [6, 0]}).addTo(map);
+  const pins = [pin([38.8814, -94.8191], 'Olathe', 'right'), pin([38.8108, -94.9272], 'Gardner', 'left')];
+  // the base map names towns itself once zoomed in, so hide our tags then (keep the dots)
+  const tags = () => pins.forEach(p => map.getZoom() >= map.getMinZoom() + 0.6 ? p.closeTooltip() : p.openTooltip());
+  map.on('zoomend', tags);
+  const overlay = L.imageOverlay('', bounds, {opacity: 1, interactive: false}).addTo(map);
+  const names = {radar: 'Simulated radar', ptype: 'Precip type', temp: 'Temperature', wind: 'Wind & gusts'};
+  let model = ms.includes('HRRR') ? 'HRRR' : ms[0], layer = 'radar', i = 0, timer = null;
+  const v = encodeURIComponent(SIM.built || '');
+  const url = (m, ly, f) => `sim/${m}/${ly}_f${String(f.fxx).padStart(2, '0')}.png?v=${v}`;
+  const fr = () => SIM.models[model].frames;
+  const preload = () => fr().forEach(f => { if (f.layers.includes(layer)) { const im = new Image(); im.src = url(model, layer, f); } });
+  const lt = iso => new Date(iso).toLocaleString('en-US', {timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric'});
+  const legend = () => { const el = document.getElementById('simLegend');
+    if (layer === 'radar') el.innerHTML = 'dBZ ' + SIMLEG.radar.map((c, k) => `<span class="sw" style="background:${c}"></span>${k % 2 ? '' : '<span>' + SIMLEG.radar_levels[k] + '</span>'}`).join('') + `<span>${SIMLEG.radar_levels[SIMLEG.radar_levels.length-1]}</span>`;
+    else if (layer === 'ptype') el.innerHTML = Object.entries(SIMLEG.ptype).map(([k, cs]) => `<span style="margin:0 6px 0 10px">${k}</span>` + cs.map(c => `<span class="sw" style="background:${c}"></span>`).join('')).join('') + '<span style="margin-left:8px">(light → heavy)</span>';
+    else if (layer === 'temp') el.innerHTML = '°F ' + SIMLEG.temp.map((c, k) => `<span class="sw" style="background:${c};opacity:.8"></span>${k % 4 ? '' : '<span>' + SIMLEG.temp_levels[k] + '</span>'}`).join('') + ' <span style="margin-left:8px">white line = 32 °F</span>';
+    else el.innerHTML = 'Gusts (mph) ' + SIMLEG.wind.map((c, k) => `<span class="sw" style="background:${c}"></span><span>${SIMLEG.wind_levels[k]}</span>`).join('') + ' <span style="margin-left:8px">arrows = wind direction</span>'; };
+  const spotCard = (name, o) => { if (!o) return '';
+    const wind = o.wind ? `${compass(o.wind.dir)} ${o.wind.mph} mph` : '–';
+    const radar = o.dbz == null ? '–' : o.dbz < 8 ? 'no precipitation' : `${o.dbz} dBZ${o.ptype && o.ptype !== 'none' ? ' · ' + o.ptype : ''}`;
+    return `<div class="stat"><div class="l" style="margin-bottom:4px">${name} in this frame</div>
+      <div style="font-size:15px"><b style="font-size:20px">${o.temp_f ?? '–'}°F</b> · ${radar}</div>
+      <div class="muted" style="font-size:13px">Wind ${wind}${o.gust_mph ? `, gusts ${o.gust_mph} mph` : ''}</div></div>`; };
+  const show = () => { const f = fr()[i], ly = f.layers.includes(layer) ? layer : f.layers[0];
+    overlay.setUrl(url(model, ly, f));
+    const m = SIM.models[model];
+    document.getElementById('simTime').innerHTML = `${lt(f.valid)} <span class="muted" style="font-size:13px;font-weight:400">(+${f.fxx} h) · ${model} ${new Date(m.run).toISOString().slice(11, 13)}Z run · ${names[ly]}</span>`;
+    document.getElementById('simSlider').value = i;
+    document.getElementById('simRead').innerHTML = spotCard('Olathe', f.olathe) + spotCard('Gardner', f.gardner);
+    document.getElementById('simNote').textContent = (model === 'ECMWF' && m.radar_estimated ? 'ECMWF radar is estimated from its precipitation rate (no simulated reflectivity in the free data). ' : '') +
+      `Frames every ${m.step} h. Base map: Esri, HERE, Garmin, © OpenStreetMap contributors.`; };
+  const setModel = mn => { model = mn; const fs = fr(), now = Date.now();
+    i = fs.reduce((best, f, k) => Math.abs(new Date(f.valid) - now) < Math.abs(new Date(fs[best].valid) - now) ? k : best, 0);
+    document.getElementById('simSlider').max = fs.length - 1;
+    document.querySelectorAll('#simModels .btn').forEach(b => b.classList.toggle('on', b.dataset.m === mn));
+    const avail = new Set(fs.flatMap(f => f.layers));
+    document.querySelectorAll('#simLayers .btn').forEach(b => b.disabled = !avail.has(b.dataset.l));
+    if (!avail.has(layer)) setLayer([...avail][0]); else { preload(); show(); } };
+  const setLayer = ly => { layer = ly; document.querySelectorAll('#simLayers .btn').forEach(b => b.classList.toggle('on', b.dataset.l === ly)); legend(); preload(); show(); };
+  document.getElementById('simModels').innerHTML = ms.map(m => `<button class="btn" data-m="${m}" style="border-color:${MODELS[m] || '#8ea0b4'}">${m}</button>`).join('');
+  document.getElementById('simLayers').innerHTML = Object.entries(names).map(([k, n]) => `<button class="btn" data-l="${k}">${n}</button>`).join('');
+  document.querySelectorAll('#simModels .btn').forEach(b => b.onclick = () => setModel(b.dataset.m));
+  document.querySelectorAll('#simLayers .btn').forEach(b => b.onclick = () => setLayer(b.dataset.l));
+  const slider = document.getElementById('simSlider'); slider.oninput = () => { i = Number(slider.value); show(); };
+  const play = document.getElementById('simPlay'), speed = document.getElementById('simSpeed');
+  const stop = () => { clearInterval(timer); timer = null; play.textContent = '▶ Play'; };
+  const start = () => { stop(); play.textContent = '❚❚ Pause'; timer = setInterval(() => { i = (i + 1) % fr().length; show(); }, Number(speed.value)); };
+  play.onclick = () => timer ? stop() : start(); speed.onchange = () => { if (timer) start(); };
+  setLayer('radar'); setModel(model);
+})();
+
+// ---- skew-T picker
+const pick = document.getElementById('pick');
+STAMPS.slice().reverse().forEach(o => pick.add(new Option(o.label, o.stamp)));
+const view = document.getElementById('view');
+const show = () => document.getElementById('skewt').src = `charts/skewt_${view.value}${pick.value}.png?v=${Date.now()}`;
+pick.onchange = show; view.onchange = show; if (STAMPS.length) show();
+
+// ---- pair balloon vs HRRR at Topeka
+const byTime = {};
+SUMMARY.forEach(r => { const k = r.valid_utc; byTime[k] = byTime[k] || {label: r.label};
+  if (r.source === 'observed') byTime[k].obs = r;
+  else if (r.source === 'HRRR' && r.point === 'KTOP' && Number(r.fxx) === 0) byTime[k].hk = r;
+  else if (r.source === 'HRRR' && r.point === 'Olathe' && Number(r.fxx) === 0) byTime[k].ho = r; });
+const times = Object.keys(byTime).sort();
+const pairs = times.map(t => byTime[t]).filter(x => x.obs && x.hk);
+const vars = [['t850_c','850 mb temp','°C',1],['td850_c','850 mb dew pt','°C',1],['t500_c','500 mb temp','°C',1],
+              ['z500_m','500 mb height','m',0],['precipitable_water_in','Precip. water','in',2],
+              ['wspd250_kt','250 mb wind','kt',0],['freezing_level_m_agl','Freezing level','m',0]];
+const mean = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : NaN;
+let rows = '<tr><th>Field</th><th>Avg error</th><th>Avg |error|</th><th>Latest</th></tr>';
+vars.forEach(([k,n,u,d]) => {
+  const e = pairs.map(p => p.hk[k] - p.obs[k]).filter(v => !Number.isNaN(v) && v !== null);
+  const last = e[e.length-1], m = mean(e);
+  rows += `<tr><td>${n}</td><td class="${m>0?'pos':'neg'}">${m>0?'+':''}${f(m,d)} ${u}</td><td>${f(mean(e.map(Math.abs)),d)} ${u}</td><td>${last>0?'+':''}${f(last,d)} ${u}</td></tr>`;
+});
+document.getElementById('bias').innerHTML = rows + `<tr><td colspan="4" class="muted">${pairs.length} soundings compared</td></tr>`;
+
+new Chart(document.getElementById('errChart'), {type:'line',
+  data:{labels:pairs.map(p=>p.label), datasets:[
+    {label:'850 mb temp error (°C)', data:pairs.map(p=>p.hk.t850_c-p.obs.t850_c), borderColor:css('--hrrr'), tension:.3},
+    {label:'500 mb temp error (°C)', data:pairs.map(p=>p.hk.t500_c-p.obs.t500_c), borderColor:css('--ola'), tension:.3},
+    {label:'850 mb dew pt error (°C)', data:pairs.map(p=>p.hk.td850_c-p.obs.td850_c), borderColor:'#74c0fc', tension:.3}]},
+  options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}}, scales:{y:{grid:{color:c=>c.tick.value===0?'#8ea0b4':'#263445'}}}}});
+
+new Chart(document.getElementById('upperChart'), {type:'line',
+  data:{labels:times.map(t=>byTime[t].label), datasets:[
+    {label:'850 balloon', data:times.map(t=>byTime[t].obs?.t850_c ?? null), borderColor:css('--obs'), tension:.3},
+    {label:'850 HRRR', data:times.map(t=>byTime[t].hk?.t850_c ?? null), borderColor:css('--hrrr'), borderDash:[6,4], tension:.3},
+    {label:'500 balloon', data:times.map(t=>byTime[t].obs?.t500_c ?? null), borderColor:'#e64980', tension:.3},
+    {label:'500 HRRR', data:times.map(t=>byTime[t].hk?.t500_c ?? null), borderColor:'#ffd43b', borderDash:[6,4], tension:.3}]},
+  options:{maintainAspectRatio:false, spanGaps:true, plugins:{legend:{position:'bottom'}}, scales:{y:{title:{display:true,text:'°C'}}}}});
+
+const sf = SFC_H;
+new Chart(document.getElementById('sfcChart'), {type:'line',
+  data:{labels:sf.map(r=>r.label), datasets:[
+    {label:'Temp (°F)', data:sf.map(r=>r.temp_2m_f), borderColor:css('--obs'), tension:.3},
+    {label:'Dew point (°F)', data:sf.map(r=>r.dewpoint_2m_f), borderColor:css('--good'), tension:.3},
+    {label:'Feels like (°F)', data:sf.map(r=>r.feels_like_f), borderColor:'#74c0fc', borderDash:[6,4], tension:.3},
+    {label:'Gust (mph)', data:sf.map(r=>r.wind_gust_mph), borderColor:'#adb5bd', borderDash:[2,3], tension:.3, yAxisID:'y2'}]},
+  options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}},
+    scales:{y:{title:{display:true,text:'°F'}}, y2:{position:'right', grid:{display:false}, title:{display:true,text:'mph'}}}}});
+
+// ---- accuracy by lead time
+const obsBy = {}; SUMMARY.filter(r => r.source === 'observed').forEach(r => obsBy[r.valid_utc] = r);
+const leads = [...new Set(SUMMARY.filter(r => r.source === 'HRRR' && r.point === 'KTOP').map(r => Number(r.fxx)))].sort((a,b)=>a-b);
+const leadVars = [['t850_c','850 T','°C',1],['td850_c','850 Td','°C',1],['t500_c','500 T','°C',1],
+                  ['z500_m','500 hgt','m',0],['precipitable_water_in','PW','in',2],['wspd250_kt','250 wind','kt',0]];
+const leadStats = leads.map(L => {
+  const rs = SUMMARY.filter(r => r.source === 'HRRR' && r.point === 'KTOP' && Number(r.fxx) === L && obsBy[r.valid_utc]);
+  const o = {lead: L, n: rs.length};
+  leadVars.forEach(([k]) => { const e = rs.map(r => r[k] - obsBy[r.valid_utc][k]).filter(v => v !== null && !Number.isNaN(v));
+    o[k] = mean(e.map(Math.abs)); o[k + '_bias'] = mean(e); });
+  return o; }).filter(o => o.n > 0);
+document.getElementById('lead').innerHTML = '<tr><th>Lead</th><th>n</th>' + leadVars.map(v => `<th>${v[1]} (${v[2]})</th>`).join('') + '</tr>' +
+  leadStats.map(o => `<tr><td>${o.lead} h</td><td>${o.n}</td>` + leadVars.map(([k,,,d]) => `<td title="avg bias ${f(o[k+'_bias'],d)}">${f(o[k],d)}</td>`).join('') + '</tr>').join('');
+new Chart(document.getElementById('leadChart'), {type:'line',
+  data:{labels:leadStats.map(o => o.lead + ' h'), datasets:[
+    {label:'850 T miss (°C)', data:leadStats.map(o=>o.t850_c), borderColor:css('--hrrr'), tension:.3},
+    {label:'850 Td miss (°C)', data:leadStats.map(o=>o.td850_c), borderColor:'#74c0fc', tension:.3},
+    {label:'500 T miss (°C)', data:leadStats.map(o=>o.t500_c), borderColor:css('--ola'), tension:.3},
+    {label:'500 hgt miss (dam)', data:leadStats.map(o=>o.z500_m/10), borderColor:css('--good'), borderDash:[6,4], tension:.3}]},
+  options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}}, scales:{y:{beginAtZero:true}, x:{title:{display:true,text:'Hours before balloon launch'}}}}});
+
+// ---- surface forecasts vs airports
+(() => {
+  if (!SURFVER.length) { document.getElementById('sfcLead').innerHTML = '<tr><td class="muted">No airport comparisons yet.</td></tr>'; return; }
+  const sv = [['temp_f','Temp','°F',1],['dewpoint_f','Dew pt','°F',1],['rh_pct','RH','%',0],['wind_mph','Wind','mph',1],
+              ['gust_mph','Gust','mph',1],['wind_dir','Wind dir','°',0],['mslp_hpa','MSLP','mb',1],['vis_mi','Vis','mi',1]];
+  const SV = SURFVER.filter(isH);
+  const Ls = [...new Set(SV.map(r => r.fxx))].sort((a,b)=>a-b);
+  const st = Ls.map(L => { const rs = SV.filter(r => r.fxx === L); const o = {L, n: rs.length};
+    sv.forEach(([k]) => { const e = rs.map(r => r['err_'+k]).filter(v => v !== null && !Number.isNaN(v));
+      o[k] = mean(e.map(Math.abs)); o[k+'_b'] = mean(e); });
+    const pm = rs.map(r => r.ptype_match).filter(v => v !== null); o.ptype = pm.length ? 100*mean(pm) : NaN;
+    const q = rs.filter(r => r.obs_qpf_in !== null && r.obs_qpf_in !== undefined && r.fcst_qpf_in !== null);
+    o.qf = q.length ? mean(q.map(r=>r.fcst_qpf_in)) : NaN; o.qo = q.length ? mean(q.map(r=>r.obs_qpf_in)) : NaN;
+    return o; });
+  const sgn = v => (v>0?'+':'');
+  document.getElementById('sfcLead').innerHTML = '<tr><th>Lead</th><th>n</th>' + sv.map(v=>`<th>${v[1]} (${v[2]})</th>`).join('') +
+    '<th>Precip type match</th><th>QPF fcst / obs (in)</th></tr>' +
+    st.map(o => `<tr><td>${o.L} h</td><td>${o.n}</td>` + sv.map(([k,,,d]) => `<td title="avg bias ${sgn(o[k+'_b'])}${f(o[k+'_b'],d)}">${f(o[k],d)} <span class="${o[k+'_b']>0?'pos':'neg'}" style="font-size:11px">(${sgn(o[k+'_b'])}${f(o[k+'_b'],d)})</span></td>`).join('') +
+      `<td>${f(o.ptype)}%</td><td>${o.L ? f(o.qf,2)+' / '+f(o.qo,2) : '–'}</td></tr>`).join('');
+  new Chart(document.getElementById('sfcLeadChart'), {type:'line',
+    data:{labels: st.map(o => o.L+' h'), datasets:[
+      {label:'Temp miss (°F)', data:st.map(o=>o.temp_f), borderColor:css('--obs'), tension:.3},
+      {label:'Dew pt miss (°F)', data:st.map(o=>o.dewpoint_f), borderColor:css('--good'), tension:.3},
+      {label:'Wind miss (mph)', data:st.map(o=>o.wind_mph), borderColor:'#74c0fc', tension:.3},
+      {label:'Gust miss (mph)', data:st.map(o=>o.gust_mph), borderColor:'#adb5bd', borderDash:[4,4], tension:.3}]},
+    options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}}, scales:{y:{beginAtZero:true}, x:{title:{display:true,text:'Hours before valid time'}}}}});
+  const lastT = SV.map(r=>r.valid_utc).sort().pop();
+  const lt = SV.filter(r => r.valid_utc === lastT && r.fxx === 0);
+  const fields = [['temp_f','Temp °F',0],['dewpoint_f','Dew pt °F',0],['wind_mph','Wind mph',0],['gust_mph','Gust mph',0],['mslp_hpa','MSLP mb',1],['vis_mi','Vis mi',1]];
+  document.getElementById('sfcLatest').innerHTML = '<tr><th></th>' + lt.map(r=>`<th colspan="2">${r.station}</th>`).join('') + '</tr>' +
+    '<tr><th></th>' + lt.map(()=>'<th>HRRR</th><th>Obs</th>').join('') + '</tr>' +
+    fields.map(([k,n,d]) => `<tr><td>${n}</td>` + lt.map(r => `<td>${f(r['fcst_'+k],d)}</td><td>${f(r['obs_'+k],d)}</td>`).join('') + '</tr>').join('') +
+    `<tr><td>Precip type</td>` + lt.map(r => `<td>${r.fcst_ptype}</td><td>${r.obs_ptype}${r.obs_wx ? ' ('+r.obs_wx+')' : ''}</td>`).join('') + '</tr>' +
+    `<tr><td colspan="${1+2*lt.length}" class="muted">${lt.length ? (SURFVER.find(r=>r.valid_utc===lastT)||{}).label || '' : ''}</td></tr>`;
+})();
+
+// ---- 48-hour outlook
+(() => {
+  const sel = document.getElementById('olModel');
+  const names = Object.keys(OUTLOOK);
+  if (!names.length) { document.getElementById('olRun').textContent = 'No outlook yet. Run: python outlook.py'; return; }
+  names.forEach(n => sel.add(new Option(n, n)));
+  const lt = iso => { const d = new Date(iso); return d.toLocaleString('en-US', {timeZone:'America/Chicago', weekday:'short', hour:'numeric'}); };
+  let chart;
+  const render = () => {
+    const o = OUTLOOK[sel.value], rs = o.rows;
+    document.getElementById('olRun').textContent = `run ${o.run_label}`;
+    const last = rs[rs.length - 1];
+    const ms = rs.map(r => r.model_snow_total_in).filter(v => v !== null && !Number.isNaN(v));
+    const tiles = [[f(last.qpf_total_in, 2) + '"', '48 h QPF'], [f(last.snow10_total_in, 1) + '"', 'Snow 10:1'],
+      [f(last.snowk_total_in, 1) + '"', 'Snow Kuchera'], [ms.length ? f(ms[ms.length-1], 1) + '"' : '–', 'Model snowfall (HRRR)'],
+      [f(Math.min(...rs.map(r => r.temp_f))) + '° / ' + f(Math.max(...rs.map(r => r.temp_f))) + '°', 'Low / high (°F)'],
+      [f(Math.max(...rs.map(r => r.gust_mph ?? 0))), 'Max gust (mph)']];
+    document.getElementById('olTotals').innerHTML = tiles.map(([v, l]) => `<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById('olChart'), {data:{labels: rs.map(r => lt(r.valid_utc)), datasets:[
+      {type:'line', label:'Temp (°F)', data: rs.map(r => r.temp_f), borderColor: css('--obs'), tension:.3, yAxisID:'y'},
+      {type:'line', label:'Dew point (°F)', data: rs.map(r => r.dewpoint_f), borderColor: css('--good'), tension:.3, yAxisID:'y'},
+      {type:'bar', label:'6 h QPF (in)', data: rs.map(r => r.qpf_step_in), backgroundColor:'rgba(116,192,252,.5)', yAxisID:'y2'},
+      {type:'line', label:'Snow total, Kuchera (in)', data: rs.map(r => r.snowk_total_in), borderColor:'#e9ecef', borderDash:[5,4], tension:.2, yAxisID:'y3'}]},
+      options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}},
+        scales:{y:{title:{display:true,text:'°F'}}, y2:{position:'right', beginAtZero:true, grid:{display:false}, title:{display:true,text:'QPF (in)'}},
+                y3:{position:'right', beginAtZero:true, grid:{display:false}, title:{display:true,text:'Snow (in)'}}}}});
+    const pc = v => !v || v === 'none' ? '<span class="muted">none</span>' : `<span style="font-weight:700;color:${v.includes('freezing') ? '#ff6b9e' : v.includes('sleet') ? '#e599f7' : v === 'snow' ? '#74c0fc' : v.includes('snow') ? '#ffd43b' : '#51cf66'}">${v}</span>`;
+    document.getElementById('olTable').innerHTML = '<tr><th>Time</th><th>Temp</th><th>Dew pt</th><th>Feels like</th><th>Wind</th><th>Gust</th><th>Clouds</th><th>Model precip type</th><th>Sounding type</th><th>6 h QPF</th><th>Kuchera ratio</th><th>6 h snow (10:1 / Kuchera)</th><th>Total snow (10:1 / Kuchera)</th></tr>' +
+      rs.map(r => `<tr><td>${lt(r.valid_utc)} <span class="muted">(+${r.fxx} h)</span></td><td>${f(r.temp_f)}°</td><td>${f(r.dewpoint_f)}°</td><td>${f(r.feels_like_f)}°</td>` +
+        `<td>${f(r.wind_dir)}° ${f(r.wind_mph)}</td><td>${f(r.gust_mph)}</td><td>${f(r.cloud_pct)}%</td><td>${pc(r.model_ptype)}</td><td>${pc(r.sounding_ptype)}</td>` +
+        `<td>${f(r.qpf_step_in, 2)}"</td><td>${f(r.kuchera_ratio, 1)}</td><td>${f(r.snow10_step_in, 1)} / ${f(r.snowk_step_in, 1)}"</td><td>${f(r.snow10_total_in, 1)} / ${f(r.snowk_total_in, 1)}"</td></tr>`).join('');
+  };
+  sel.onchange = render; render();
+})();
+
+// ---- model scoreboard
+(() => {
+  const modelsHere = Object.keys(MODELS).filter(mn => SUMMARY.some(r => r.source === mn) || SURFVER.some(r => r.model === mn));
+  const upLeads = SUMMARY.filter(r => r.source !== 'observed').map(r => Number(r.fxx));
+  const allLeads = [...new Set(upLeads.concat(SURFVER.map(r => r.fxx)))].sort((a,b)=>a-b);
+  const sel = document.getElementById('sbLead');
+  allLeads.forEach(L => sel.add(new Option(L + ' h', L)));
+  const upV = [['t850_c','850 T','°C',1],['td850_c','850 Td','°C',1],['t500_c','500 T','°C',1],['z500_m','500 hgt','m',0],['precipitable_water_in','PW','in',2]];
+  const sfV = [['temp_f','2 m temp','°F',1],['dewpoint_f','2 m dew pt','°F',1],['wind_mph','10 m wind','mph',1],['mslp_hpa','MSLP','mb',1]];
+  const up = (mn, L, k) => { const e = SUMMARY.filter(r => r.source === mn && r.point === 'KTOP' && Number(r.fxx) === L && obsBy[r.valid_utc])
+      .map(r => r[k] - obsBy[r.valid_utc][k]).filter(v => v !== null && !Number.isNaN(v)); return {mae: mean(e.map(Math.abs)), n: e.length}; };
+  const sf_ = (mn, L, k) => { const e = SURFVER.filter(r => (r.model ?? 'HRRR') === mn && r.fxx === L).map(r => r['err_'+k])
+      .filter(v => v !== null && !Number.isNaN(v)); return {mae: mean(e.map(Math.abs)), n: e.length}; };
+  const ptm = (mn, L) => { const v = SURFVER.filter(r => (r.model ?? 'HRRR') === mn && r.fxx === L).map(r => r.ptype_match).filter(v => v !== null); return v.length ? 100*mean(v) : NaN; };
+  const render = () => {
+    const L = Number(sel.value);
+    const rows = modelsHere.map(mn => ({mn, up: upV.map(([k]) => up(mn, L, k)), sf: sfV.map(([k]) => sf_(mn, L, k)), pt: ptm(mn, L)}));
+    const best = (arr, i) => Math.min(...arr.map(r => r[i]).filter(v => !Number.isNaN(v)));
+    const bU = upV.map((_, i) => best(rows.map(r => r.up.map(x => x.mae)), i));
+    const bS = sfV.map((_, i) => best(rows.map(r => r.sf.map(x => x.mae)), i));
+    const cell = (v, b, d) => `<td${!Number.isNaN(v) && v === b ? ' style="color:#51cf66;font-weight:700"' : ''}>${f(v, d)}</td>`;
+    document.getElementById('board').innerHTML = '<tr><th>Model</th><th>n (upper / sfc)</th>' + upV.map(v => `<th>${v[1]} (${v[2]})</th>`).join('') +
+      sfV.map(v => `<th>${v[1]} (${v[2]})</th>`).join('') + '<th>Precip type match</th></tr>' +
+      rows.map(r => `<tr><td style="color:${MODELS[r.mn]};font-weight:700">${r.mn}</td><td>${r.up[0].n} / ${r.sf[0].n}</td>` +
+        r.up.map((x, i) => cell(x.mae, bU[i], upV[i][3])).join('') + r.sf.map((x, i) => cell(x.mae, bS[i], sfV[i][3])).join('') +
+        `<td>${f(r.pt)}%</td></tr>`).join('');
+  };
+  sel.onchange = render; if (allLeads.length) { sel.value = allLeads.includes(24) ? 24 : allLeads[allLeads.length-1]; render(); }
+  const line = (id, title, fn) => new Chart(document.getElementById(id), {type:'line',
+    data:{labels: allLeads.map(L => L + ' h'), datasets: modelsHere.map(mn => ({label: mn, data: allLeads.map(L => { const x = fn(mn, L); return x.n ? x.mae : null; }),
+      borderColor: MODELS[mn], backgroundColor: MODELS[mn], tension:.3, spanGaps:true}))},
+    options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}, title:{display:true, text:title, color:'#8ea0b4'}},
+      scales:{y:{beginAtZero:true}, x:{title:{display:true,text:'Lead time'}}}}});
+  line('sb850', '850 mb temp miss vs. balloon (°C)', (mn, L) => up(mn, L, 't850_c'));
+  line('sbT2', '2 m temp miss vs. airports (°F)', (mn, L) => sf_(mn, L, 'temp_f'));
+})();
+
+// ---- severe-weather parameters
+(() => {
+  const sel = document.getElementById('svSrc');
+  const opts = [...new Set(SUMMARY.filter(r => r.source !== 'observed' && r.point === 'KTOP').map(r => r.source + '|' + Number(r.fxx)))]
+    .sort((a, b) => { const [ma, la] = a.split('|'), [mb, lb] = b.split('|');
+      return (ma === 'HRRR' ? 0 : 1) - (mb === 'HRRR' ? 0 : 1) || ma.localeCompare(mb) || la - lb; });
+  opts.forEach(o => { const [mn, L] = o.split('|'); sel.add(new Option(`${mn} ${L} h` + (L === '0' ? ' (analysis)' : ' forecast'), o)); });
+  const cols = [['label','Time'],['mlcape','MLCAPE',0,[250,1000]],['mucape','MUCAPE',0,[500,2000]],['mlcin','MLCIN',0],
+    ['lr_700_500','700–500 LR',1,[7,8]],['lr_0_3km','0–3 km LR',1,[7.5,8.5]],['shear_0_1km','0–1 shear (kt)',0,[15,25]],
+    ['shear_0_6km','0–6 shear (kt)',0,[35,50]],['srh_0_1km','0–1 SRH',0,[100,200]],['srh_0_3km','0–3 SRH',0,[150,300]],
+    ['bunkers','Bunkers RM'],['ml_lcl_m','ML LCL (m)',0],['stp','STP',1,[0.5,1]],['scp','SCP',1,[1,4]]];
+  const shade = (v, t) => !t || v === null || Number.isNaN(v) ? '' : v >= t[1] ? ' style="background:#5c1f24"' : v >= t[0] ? ' style="background:#4a3f12"' : '';
+  const render = () => {
+    const [src, L] = sel.value === 'observed' ? ['observed', null] : sel.value.split('|');
+    const rs = SUMMARY.filter(r => r.point === 'KTOP' && r.source === src && (L === null || Number(r.fxx) === Number(L)))
+      .sort((a, b) => b.valid_utc.localeCompare(a.valid_utc));
+    document.getElementById('severe').innerHTML = '<tr>' + cols.map(c => `<th>${c[1]}</th>`).join('') + '</tr>' +
+      (rs.length ? rs.map(r => '<tr>' + cols.map(([k,,d,t]) => k === 'label' ? `<td>${r.label}</td>` :
+        k === 'bunkers' ? `<td>${r.bunkers_rm_dir == null ? '–' : f(r.bunkers_rm_dir) + '° @ ' + f(r.bunkers_rm_kt) + ' kt'}</td>` :
+        `<td${shade(r[k], t)}>${f(r[k], d)}</td>`).join('') + '</tr>').join('')
+      : `<tr><td colspan="${cols.length}" class="muted">No data yet. Run: python sounding_collector.py --resummarize</td></tr>`);
+  };
+  sel.onchange = render; render();
+})();
+
+// ---- winter diagnosis
+(() => {
+  const sel = document.getElementById('wxSrc');
+  const opts = [...new Set(SUMMARY.filter(r => r.source !== 'observed' && r.point === 'KTOP').map(r => r.source + '|' + Number(r.fxx)))]
+    .sort((a, b) => { const [ma, la] = a.split('|'), [mb, lb] = b.split('|');
+      return (ma === 'HRRR' ? 0 : 1) - (mb === 'HRRR' ? 0 : 1) || ma.localeCompare(mb) || la - lb; });
+  opts.forEach(o => { const [mn, L] = o.split('|'); sel.add(new Option(`${mn} ${L} h` + (L === '0' ? ' (analysis)' : ' forecast'), o)); });
+  const pcolor = {snow:'#74c0fc', rain:'#51cf66', 'freezing rain':'#ff6b9e', sleet:'#e599f7'};
+  const pc = v => { if (!v) return '–'; const c = pcolor[v] || (v.includes('freezing') ? '#ff6b9e' : v.includes('sleet') ? '#e599f7' : '#ffd43b');
+    return `<span style="color:${c};font-weight:700">${v}</span>`; };
+  const cols = [['label','Time'],['ptype_sounding','Sounding precip type'],['obs','KOJC observed'],['saturated_layer','Moist layer?'],
+    ['warm_area_aloft','Warm aloft (J/kg)',0],['refreeze_area','Refreeze (J/kg)',0],['sfc_warm_area','Sfc warm (J/kg)',0],
+    ['wbz_ft','Wet-bulb 0 (ft)',0],['max_tw_aloft_c','Max Tw aloft (°C)',1],['max_temp_aloft_c','Max T aloft (°C)',1],
+    ['dgz_depth_m','DGZ depth (m)',0],['dgz_rh','DGZ RH (%)',0],['kuchera_ratio','Kuchera ratio',1]];
+  const render = () => {
+    const [src, L] = sel.value === 'observed' ? ['observed', null] : sel.value.split('|');
+    const rs = SUMMARY.filter(r => r.point === 'KTOP' && r.source === src && (L === null || Number(r.fxx) === Number(L)))
+      .sort((a, b) => b.valid_utc.localeCompare(a.valid_utc));
+    document.getElementById('winter').innerHTML = '<tr>' + cols.map(c => `<th>${c[1]}</th>`).join('') + '</tr>' +
+      (rs.length ? rs.map(r => '<tr>' + cols.map(([k,,d]) => {
+        if (k === 'label') return `<td>${r.label}</td>`;
+        if (k === 'ptype_sounding') return `<td>${pc(r[k])}</td>`;
+        if (k === 'obs') { const o = OBSWX[r.valid_utc]; return `<td>${o ? (o.ptype === 'none' ? '<span class="muted">none</span>' : pc(o.ptype)) + (o.wx ? ' <span class="muted">(' + o.wx + ')</span>' : '') : '–'}</td>`; }
+        if (k === 'saturated_layer') return `<td>${r[k] === 1 ? 'yes' : r[k] === 0 ? '<span class="muted">no</span>' : '–'}</td>`;
+        if (k === 'wbz_ft') return `<td>${r.wbz_m == null ? '–' : f(r.wbz_m * 3.281)}</td>`;
+        return `<td>${f(r[k], d)}</td>`; }).join('') + '</tr>').join('')
+      : `<tr><td colspan="${cols.length}" class="muted">No data yet. Run: python sounding_collector.py --resummarize</td></tr>`);
+  };
+  sel.onchange = render; render();
+})();
+
+// ---- all soundings table
+const cols = [['label','Time'],['source','Source'],['fxx','Lead (h)',0],['point','Where'],['sbcape_jkg','SBCAPE',0],['precipitable_water_in','PW (in)',2],
+  ['freezing_level_m_agl','Frz lvl (m)',0],['max_temp_aloft_c','Max T aloft (°C)',1],['t850_c','850 T',1],['td850_c','850 Td',1],
+  ['t500_c','500 T',1],['z500_m','500 hgt (m)',0],['shear_0_6km_kt','0–6 shear (kt)',0]];
+const all = SUMMARY.slice().sort((a,b)=> b.valid_utc.localeCompare(a.valid_utc) || b.source.localeCompare(a.source) || (Number(a.fxx)||0)-(Number(b.fxx)||0) || a.point.localeCompare(b.point));
+document.getElementById('all').innerHTML = '<tr>' + cols.map(c=>`<th>${c[1]}</th>`).join('') + '</tr>' +
+  all.map(r => '<tr>' + cols.map(([k,,d]) => `<td>${typeof r[k]==='number' ? f(r[k], d ?? 0) : (r[k] === 'observed' ? 'Balloon' : (r[k] ?? '–'))}</td>`).join('') + '</tr>').join('');
+</script></body></html>
+"""
+
+
+def label_for(valid_iso: str) -> str:
+    t = pd.Timestamp(valid_iso)
+    if t.tzinfo is None:
+        t = t.tz_localize("UTC")
+    lt = t.tz_convert(LOCAL_TZ)
+    hour = lt.hour % 12 or 12
+    ampm = "AM" if lt.hour < 12 else "PM"
+    return f"{lt:%b} {lt.day} {hour} {ampm} ({t:%H}Z)"
+
+
+def obs_wx_by_time(data: Path, summ: pd.DataFrame, station="KOJC") -> dict:
+    """KOJC weather (routine report nearest each sounding time)."""
+    path = data / "asos_obs.csv"
+    if not path.exists() or summ.empty:
+        return {}
+    from surface_verify import obs_ptype
+    ob = pd.read_csv(path, dtype={"wxcodes": str})
+    ob = ob[ob["station"] == station].copy()
+    ob["t"] = pd.to_datetime(ob["valid"], utc=True)
+    out = {}
+    for v in summ["valid_utc"].unique():
+        t = pd.Timestamp(v)
+        near = ob[(ob["t"] >= t - pd.Timedelta(minutes=35)) & (ob["t"] <= t + pd.Timedelta(minutes=10))]
+        if len(near):
+            o = near.loc[(near["t"] - t).abs().idxmin()]
+            wx = o["wxcodes"] if isinstance(o["wxcodes"], str) else ""
+            out[v] = {"ptype": obs_ptype(wx), "wx": wx}
+    return out
+
+
+def sim_legend() -> dict:
+    try:
+        import simulate as S
+        cm = S._temp_cmap()
+        return {"radar": S.RADAR_COLORS, "radar_levels": S.RADAR_LEVELS, "ptype": {
+                    "Rain": S.PTYPE_SCALES["rain"], "Snow": S.PTYPE_SCALES["snow"],
+                    "Sleet/mix": S.PTYPE_SCALES["mix"], "Freezing rain": S.PTYPE_SCALES["frz"]},
+                "temp": [matplotlib.colors.to_hex(cm(k)) for k in range(cm.N)], "temp_levels": S.TEMP_LEVELS,
+                "wind": ["#2b3a4a", "#2f5d73", "#2f8a8a", "#3aa76d", "#9ac53b", "#e0c431", "#f08b2d", "#e5512b", "#c22a52", "#8e2a8f"],
+                "wind_levels": [10, 15, 20, 25, 30, 35, 40, 45, 50, 60]}
+    except Exception:
+        return {}
+
+
+def load_outlook(data: Path) -> dict:
+    """Newest outlook file per model."""
+    out = {}
+    for mn in MODEL_COLORS:
+        files = sorted((data / "outlook").glob(f"{mn}_*.csv"))
+        if files:
+            df = pd.read_csv(files[-1])
+            out[mn] = {"run_label": label_for(df["run_utc"].iloc[0]), "rows": records(df)}
+    return out
+
+
+def records(df: pd.DataFrame) -> list[dict]:
+    df = df.replace({np.nan: None})
+    return df.to_dict(orient="records")
+
+
+def build_dashboard(data: Path, stamps: list[str]):
+    try:
+        layman.update(data)  # latest NWS forecast + airport observations
+    except Exception as exc:
+        print(f"Plain-language forecast update failed: {exc}")
+    summ = pd.read_csv(data / "sounding_summary.csv") if (data / "sounding_summary.csv").exists() else pd.DataFrame()
+    sfc = pd.read_csv(data / "surface_olathe.csv") if (data / "surface_olathe.csv").exists() else pd.DataFrame()
+    sv = pd.read_csv(data / "surface_verification.csv") if (data / "surface_verification.csv").exists() else pd.DataFrame()
+    if len(sv):
+        sv["label"] = sv["valid_utc"].map(label_for)
+    if len(summ):
+        summ["label"] = summ["valid_utc"].map(label_for)
+    if len(sfc):
+        sfc = sfc.sort_values(["valid_utc", "fxx"])
+        sfc["label"] = sfc["valid_utc"].map(label_for)
+    st = [{"stamp": s, "label": label_for(pd.Timestamp(pd.to_datetime(s, format="%Y%m%d%H"), tz="UTC").isoformat())}
+          for s in stamps]
+    now = pd.Timestamp.now(tz=LOCAL_TZ)
+    hour = now.hour % 12 or 12
+    html = (DASH_TEMPLATE
+            .replace("__SUMMARY__", json.dumps(records(summ)))
+            .replace("__SURFACE__", json.dumps(records(sfc)))
+            .replace("__STAMPS__", json.dumps(st))
+            .replace("__MODELS__", json.dumps(MODEL_COLORS))
+            .replace("__OBSWX__", json.dumps(obs_wx_by_time(data, summ)))
+            .replace("__OUTLOOK__", json.dumps(load_outlook(data)))
+            .replace("__NWS__", json.dumps(layman.load(data, "nws_forecast.json")))
+            .replace("__NOWOBS__", json.dumps(layman.load(data, "now_obs.json")))
+            .replace("__ALERTS__", json.dumps(layman.load(data, "alerts_active.json")))
+            .replace("__SIM__", json.dumps(layman.load(data / "sim", "index.json")))
+            .replace("__SIMLEG__", json.dumps(sim_legend()))
+            .replace("__SURFVER__", json.dumps(records(sv)))
+            .replace("__UPDATED__", f"{now:%b} {now.day}, {hour}:{now:%M} {'AM' if now.hour < 12 else 'PM'}"))
+    (data / "dashboard.html").write_text(html, encoding="utf-8")
+    (data / "index.html").write_text(html, encoding="utf-8")  # so http://<laptop>:8000/ opens it directly
+    # App icons + manifest (browser tab icon, phone home-screen icon)
+    src = Path(__file__).resolve().parent / "icons"
+    if src.exists():
+        import shutil
+        shutil.copytree(src, data / "icons", dirs_exist_ok=True)
+    (data / "manifest.webmanifest").write_text(json.dumps({
+        "name": "Timberwolf Wx", "short_name": "Timberwolf Wx",
+        "description": "Five models, graded against real weather balloons and airport observations.", "start_url": "./", "display": "standalone",
+        "background_color": "#0f1720", "theme_color": "#0f1720",
+        "icons": [{"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                  {"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}, indent=1), encoding="utf-8")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=Path(__file__).resolve().parent / "data")
+    ap.add_argument("--station", default="KTOP")
+    ap.add_argument("--force", action="store_true", help="Redraw every skew-T")
+    args = ap.parse_args(argv)
+
+    sdir = args.data / "soundings"
+    cdir = args.data / "charts"
+    cdir.mkdir(parents=True, exist_ok=True)
+    summary = pd.read_csv(args.data / "sounding_summary.csv") if (args.data / "sounding_summary.csv").exists() else pd.DataFrame(
+        columns=["valid_utc", "source", "point", "fxx"])
+
+    stamps = sorted({p.stem.split("_")[2] for p in sdir.glob("HRRR_*_f00.csv")} |
+                    {p.stem.split("_")[2] for p in sdir.glob(f"{args.station}_observed_*.csv")})
+    made = []
+    # Only draw/keep skew-Ts from the last 35 days (older soundings stay in the CSVs)
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    cutoff = (_dt.now(_tz.utc) - _td(days=35)).strftime("%Y%m%d%H")
+    for old in cdir.glob("skewt_*.png"):
+        if old.stem.split("_")[-1] < cutoff:
+            old.unlink()
+    stamps = [st for st in stamps if st >= cutoff]
+    for st in stamps:
+        out = cdir / f"skewt_{st}.png"
+        # Redraw if forced, missing, or the balloon data arrived after the chart was drawn
+        srcs = list(sdir.glob(f"*_{st}*.csv"))
+        stale = out.exists() and any(q.stat().st_mtime > out.stat().st_mtime for q in srcs)
+        if args.force or not out.exists() or stale:
+            if draw_skewt(st, sdir, summary, out, args.station):
+                made.append(st)
+        mout = cdir / f"skewt_models_{st}.png"
+        mstale = mout.exists() and any(q.stat().st_mtime > mout.stat().st_mtime for q in srcs)
+        if args.force or not mout.exists() or mstale:
+            draw_models_skewt(st, sdir, mout, args.station)
+    build_dashboard(args.data, [s for s in stamps if (cdir / f"skewt_{s}.png").exists()])
+    print(f"Drew {len(made)} skew-T chart(s); dashboard: {args.data / 'dashboard.html'}")
+
+
+if __name__ == "__main__":
+    main()

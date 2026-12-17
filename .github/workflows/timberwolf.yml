@@ -1,0 +1,112 @@
+name: Timberwolf Wx
+
+# Times are UTC. Central = UTC-6 in winter (UTC-5 in summer, so each run is an hour later on the clock).
+on:
+  schedule:
+    - cron: "30 14 * * *"   # 8:30 AM CST  - balloon (12Z) + all models + outlook + simulation
+    - cron: "30 2 * * *"    # 8:30 PM CST  - balloon (00Z) + all models + outlook + simulation
+    - cron: "30 19 * * *"   # 1:30 PM CST  - fresh model runs (outlook + simulation)
+    - cron: "30 7 * * *"    # 1:30 AM CST  - fresh model runs
+    - cron: "5 * * * *"     # every hour   - alerts, current conditions, NWS forecast, site
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Which run"
+        required: true
+        default: hourly
+        type: choice
+        options: [hourly, models, balloon]
+
+permissions:
+  contents: write     # save the data branch
+  pages: write        # publish the website
+  id-token: write
+
+concurrency:          # one run at a time; later ones wait their turn
+  group: timberwolf
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 175
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which run is this?
+        id: kind
+        run: |
+          case "${{ github.event.schedule }}" in
+            "30 14 * * *"|"30 2 * * *") k=balloon ;;
+            "30 19 * * *"|"30 7 * * *") k=models ;;
+            "5 * * * *") k=hourly ;;
+            *) k="${{ inputs.kind }}" ;;
+          esac
+          echo "kind=$k" >> "$GITHUB_OUTPUT"
+          echo "Run type: $k"
+
+      - name: Load saved data (data branch)
+        run: |
+          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
+            git fetch -q --depth 1 origin data
+            git worktree add -q --detach data FETCH_HEAD
+          else
+            git worktree add -q --detach data HEAD
+            git -C data rm -rq --cached . && find data -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          du -sh data
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libeccodes0 > /dev/null
+          pip install -q -r requirements.txt
+
+      - name: Run Timberwolf Wx (${{ steps.kind.outputs.kind }})
+        env:
+          TW_NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TW_DASHBOARD_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          MPLBACKEND: Agg
+        run: |
+          set +e
+          K="${{ steps.kind.outputs.kind }}"
+          run() { echo "::group::$*"; python "$@" 2>&1 | tee -a run.log; echo "::endgroup::"; }
+          if [ "$K" = balloon ]; then
+            run sounding_collector.py --catchup 48 --models HRRR RAP RRFS GFS ECMWF --fxx 0 6 12 18 24 36 48
+          fi
+          if [ "$K" = balloon ] || [ "$K" = models ]; then
+            run outlook.py
+            run simulate.py
+          fi
+          run alerts.py
+          run make_charts.py
+          run publish.py --out _site
+          run notify_update.py --kind "$K" --log run.log
+          exit 0
+
+      - name: Save data (data branch)
+        if: always()
+        run: |
+          cd data
+          git checkout -q --orphan "save-${GITHUB_RUN_ID}"
+          git add -A
+          git -c user.name="Timberwolf Wx bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -qm "Data $(date -u +%Y-%m-%dT%H:%MZ) (${{ steps.kind.outputs.kind }})"
+          git push -q -f origin HEAD:data
+          echo "Saved $(du -sh . | cut -f1) of data"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Publish website
+        id: deploy
+        uses: actions/deploy-pages@v4
