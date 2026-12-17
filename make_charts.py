@@ -475,6 +475,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>How sure are we? (Olathe)</h2><div id="cfKC"><div class="muted">Checking how much the models agree…</div></div></section>
 
+<section class="card c12"><h2>Best time to… (Olathe)</h2><div id="plKC"><div class="muted">Finding the best times this week…</div></div></section>
+
 <section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
 
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
@@ -975,6 +977,7 @@ const alertUnits = t => !isF || !t ? t : t
         <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="uHrTable"></table></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Timberwolf forecast: ${p.name}</h2><div id="uTw"><div class="muted">Building the Timberwolf forecast…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>How sure are we? (${p.name})</h2><div id="uCf"><div class="muted">Checking how much the models agree…</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Best time to… (${p.name})</h2><div id="uPl"><div class="muted">Finding the best times this week…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
@@ -1499,6 +1502,7 @@ const alertUnits = t => !isF || !t ? t : t
     if (H.length < 24) { box.innerHTML = '<div class="muted">Not enough model data to build the Timberwolf forecast right now.</div>'; return; }
     const conf = twConfidence(H, stats, opt.tz, {soundings: opt.soundings}), cfBy = Object.fromEntries(conf.map(c => [c.key, c]));
     try { renderConfidence(opt.confBox, conf, opt.name); } catch (e) { if (opt.confBox) opt.confBox.innerHTML = `<div class="muted">Couldn't work out confidence (${esc(e.message)}).</div>`; }
+    try { renderPlanner(opt.planBox, H, opt); } catch (e) { if (opt.planBox) opt.planBox.innerHTML = `<div class="muted">Couldn't build the planner (${esc(e.message)}).</div>`; }
     const days = twDaily(H, opt.tz), bt = twBacktest(opt.acc, opt.tz), f0 = v => v == null || !isFinite(v) ? '–' : Math.round(v), f1 = v => v == null || !isFinite(v) ? '–' : v.toFixed(1);
     const dl = k => { const d = new Date(k + 'T12:00:00Z'); return {w: d.toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'}), md: d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'})}; };
     const nwsFor = k => { const ps = opt.nws || []; const dk = iso => new Date(iso).toLocaleDateString('en-CA', {timeZone: opt.tz});
@@ -1565,7 +1569,7 @@ const alertUnits = t => !isF || !t ? t : t
           if (!r.sounding_ptype || !(r.qpf_step_in >= 0.01)) return; const k = new Date(r.valid_utc).toLocaleDateString('en-CA', {timeZone: 'America/Chicago'});
           (snd[k] = snd[k] || {}); if (!snd[k][m]) snd[k][m] = r.sounding_ptype; }));
         renderTimberwolf(box, {name: 'Olathe', station: 'KOJC (Olathe)', tz: 'America/Chicago', models, acc, nws: (NWS.Olathe || {}).periods, chartId: 'twChartKC', record: TWREC,
-          confBox: document.getElementById('cfKC'), soundings: snd});
+          confBox: document.getElementById('cfKC'), soundings: snd, planBox: document.getElementById('plKC'), nwsHourly: (NWS.Olathe || {}).hourly, lat: 38.8814, lon: -94.8191});
       } catch (e) { box.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}). <a href="#" style="color:#74c0fc">Try again</a></div>`;
         box.querySelector('a').onclick = ev => { ev.preventDefault(); go(true); }; }
     };
@@ -1925,13 +1929,113 @@ const alertUnits = t => !isF || !t ? t : t
     else go();
   })();
 
+  // ---------- "Best time to..." planner ----------
+  // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
+  // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
+  const sunEl = (ms, lat, lon) => { const R = Math.PI / 180, d = ms / 864e5 + 2440587.5 - 2451545, gq = (357.529 + 0.98560028 * d) * R, q = 280.459 + 0.98564736 * d;
+    const L = (q + 1.915 * Math.sin(gq) + 0.02 * Math.sin(2 * gq)) * R, e = (23.439 - 3.6e-7 * d) * R, ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
+    const gmst = ((18.697374558 + 24.06570982441908 * d) % 24 + 24) % 24, H = (gmst * 15 + lon) * R - ra, la = lat * R;
+    return Math.asin(Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(H)) / R; };
+  const tri = (v, a, b, c, d) => v == null || !isFinite(v) ? 1 : v <= a || v >= d ? 0 : v < b ? (v - a) / (b - a) : v > c ? (d - v) / (d - c) : 1;
+  const rhOf = (t, td) => { if (t == null || td == null) return null; const c = (t - 32) / 1.8, dc = (td - 32) / 1.8; return 100 * Math.exp(17.625 * dc / (243.04 + dc)) / Math.exp(17.625 * c / (243.04 + c)); };
+  const ACTS = {
+    run: {icon: '🏃', name: 'Run', hrs: 1, from: 5, to: 21, f: h => tri(h.feels, 15, 40, 62, 85) * tri(h.td, -99, -98, 60, 74) * tri(h.wind, -1, 0, 12, 28) * h.dry * (h.dark ? 0.6 : 1)},
+    walk: {icon: '🐕', name: 'Dog walk', hrs: 1, from: 5, to: 22, f: h => tri(h.feels, 10, 45, 75, 95) * tri(h.wind, -1, 0, 15, 32) * Math.pow(h.dry, 1.3) * (h.dark ? 0.75 : 1)},
+    bike: {icon: '🚴', name: 'Bike ride', hrs: 2, from: 6, to: 19, f: h => tri(h.feels, 30, 52, 78, 95) * tri(h.wind, -1, 0, 10, 22) * Math.pow(h.dry, 1.4) * (h.dark ? 0.25 : 1)},
+    mow: {icon: '🌱', name: 'Mowing / yard work', hrs: 2, from: 7, to: 19, f: h => tri(h.t, 38, 55, 82, 98) * tri(h.wind, -1, 0, 18, 35) * Math.pow(h.dry, 1.5) * (h.dark ? 0 : 1) * (h.wetBefore ? 0.35 : 1)},
+    event: {icon: '🎉', name: 'Outdoor event (3 h)', hrs: 3, from: 8, to: 20, f: h => tri(h.feels, 35, 60, 82, 98) * tri(h.wind, -1, 0, 14, 30) * Math.pow(h.dry, 2) * (h.dark ? 0.8 : 1)},
+    wash: {icon: '🚗', name: 'Wash the car', hrs: 1, from: 8, to: 18, f: h => tri(h.t, 33, 50, 90, 105) * h.dry * (h.dark ? 0 : 1) * (h.dryAfter ? 1 : 0.15)},
+    stars: {icon: '🔭', name: 'Stargazing', hrs: 2, from: 17, to: 29, f: h => (h.sun < -15 ? 1 : h.sun < -10 ? 0.5 : 0) * Math.pow(1 - Math.min(1, (h.cc ?? 50) / 100), 1.5) * tri(h.feels, -10, 25, 80, 95) * h.dry}
+  };
+  function planHours(H, nwsHourly, lat, lon) {
+    const nws = {}; (nwsHourly || []).forEach(q => { nws[new Date(q.time).toISOString().slice(0, 13)] = q; });
+    const rows = H.map(r => { const n = nws[new Date(r.ms).toISOString().slice(0, 13)] || {}, rh = rhOf(r.t, r.td);
+      const pop = n.pop != null ? 0.6 * n.pop + 40 * (r.wet ?? 0) : 100 * (r.wet ?? 0), sun = sunEl(r.ms, lat, lon);
+      const wetNow = (r.p ?? 0) >= 0.01 || pop >= 50;
+      return {ms: r.ms, t: r.t, td: r.td, wind: r.wind ?? n.wind_mph, gust: n.gust_mph, cc: r.cc, p: r.p ?? 0, pop, short: n.short || '', sun, dark: sun < -4,
+        feels: feelsLike(r.t, r.wind ?? n.wind_mph, rh), dry: wetNow ? 0.08 : Math.max(0.15, 1 - Math.pow(pop / 100, 1.2) * 1.1), wetNow}; });
+    rows.forEach((h, i) => { h.wetBefore = rows.slice(Math.max(0, i - 12), i).reduce((a, q) => a + q.p, 0) >= 0.08;
+      const nx = rows.slice(i + 1, i + 25); h.dryAfter = nx.length >= 12 && nx.every(q => !q.wetNow && q.pop < 35); });
+    return rows;
+  }
+  function planWindows(rows, act, tz) {
+    const A = ACTS[act], hr = ms => +new Date(ms).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24, out = [];
+    rows.forEach((h, i) => { if (h.ms < Date.now() - 30 * 60e3) return; const H0 = hr(h.ms), H1 = H0 < 12 && A.to > 24 ? H0 + 24 : H0;
+      if (H1 < A.from || H1 > A.to) return; const w = rows.slice(i, i + A.hrs); if (w.length < A.hrs || w[w.length - 1].ms - h.ms > (A.hrs - 1) * 3600e3 + 60e3) return;
+      const sc = w.map(A.f), score = Math.round(100 * (0.7 * sc.reduce((a, b) => a + b, 0) / sc.length + 0.3 * Math.min(...sc)));
+      out.push({i, ms: h.ms, end: h.ms + A.hrs * 3600e3, score, w}); });
+    return out;
+  }
+  function planWhy(win, act) {
+    const w = win.w, avg = k => { const v = w.map(q => q[k]).filter(x => x != null && isFinite(x)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    const f = Math.round(avg('feels') ?? avg('t')), t = Math.round(avg('t')), wind = avg('wind') == null ? null : Math.round(avg('wind')), pop = Math.round(Math.max(...w.map(q => q.pop || 0)));
+    const bits = [`${t}°F` + (Math.abs(f - t) >= 3 ? ` (feels ${f}°)` : '')];
+    bits.push(w.some(q => q.wetNow) ? 'rain or snow likely' : pop >= 25 ? `${pop}% chance of rain` : 'dry');
+    if (wind != null) bits.push(wind <= 6 ? 'light wind' : wind <= 14 ? `breezy (${wind} mph)` : `windy (${wind} mph)`);
+    if (act === 'stars') bits.push((avg('cc') || 0) < 25 ? 'clear skies' : `${Math.round(avg('cc'))}% clouds`);
+    else if (w.every(q => q.dark)) bits.push('after dark');
+    if (act === 'mow' && w[0].wetBefore) bits.push('grass may still be wet');
+    if (act === 'wash') bits.push(w[0].dryAfter ? 'dry for the next day' : 'rain within a day');
+    return bits.join(' · ');
+  }
+  function planHeadsUp(rows, days, tz) {
+    const out = [], fmt = o => new Date(o).toLocaleString('en-US', {timeZone: tz, ...{weekday: 'short'}}), part = ms => { const s = new Date(ms).toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric', hour12: false}); return s; };
+    const hr = ms => +new Date(ms).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24, wd = ms => new Date(ms).toLocaleString('en-US', {timeZone: tz, weekday: 'short'});
+    const seen = new Set();
+    rows.forEach(h => { if (h.ms < Date.now()) return; const H0 = hr(h.ms), day = wd(h.ms); if (['Sat', 'Sun'].includes(day)) return;
+      const slot = H0 >= 6 && H0 <= 8 ? 'morning' : H0 >= 16 && H0 <= 18 ? 'evening' : null; if (!slot) return;
+      const key = day + slot; if (seen.has(key)) return; let msg = null;
+      if ((h.wetNow || h.pop >= 45) && h.t <= 33) msg = /snow/i.test(h.short) || h.t <= 28 ? `snow or ice on the roads (${Math.round(h.t)}°F)` : `possible freezing rain or icy spots (${Math.round(h.t)}°F)`;
+      else if (/fog/i.test(h.short)) msg = 'fog could cut visibility';
+      else if (h.p >= 0.15) msg = `heavy rain (${h.p.toFixed(2)}" in an hour)`;
+      else if ((h.gust ?? 0) >= 40) msg = `strong gusts near ${Math.round(h.gust)} mph`;
+      if (msg) { seen.add(key); out.push(['🚗', `${day} ${slot} commute: ${msg}. Allow extra time.`]); } });
+    const m = new Date().getMonth() + 1;
+    days.forEach(d => { const lbl = new Date(d.key + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'});
+      if (d.lo != null && ((m >= 3 && m <= 5) || (m >= 9 && m <= 11)) && d.lo <= 33) out.push(['🌱', `${lbl} night: ${d.lo <= 28 ? 'hard freeze' : 'frost'} likely (low ${Math.round(d.lo)}°F). Cover or bring in tender plants.`]);
+      if (d.lo != null && (m <= 2 || m === 12) && d.lo <= 15) out.push(['🧊', `${lbl} night: hard freeze (low ${Math.round(d.lo)}°F). Bring pets in and let faucets drip.`]); });
+    const hot = {}; rows.forEach(h => { if (h.feels >= 100) { const k = wd(h.ms); hot[k] = Math.max(hot[k] || 0, h.feels); } });
+    Object.entries(hot).forEach(([k, v]) => out.push(['🥵', `${k}: dangerous heat, feeling like ${Math.round(v)}°F. Limit time outdoors in the afternoon.`]));
+    return out.slice(0, 6);
+  }
+  function renderPlanner(box, H, opt) {
+    if (!box) return;
+    const rows = planHours(H, opt.nwsHourly, opt.lat, opt.lon), tz = opt.tz, days = twDaily(H, tz);
+    let act = LS('tw_activity'); if (!ACTS[act]) act = 'run';
+    const T = ms => new Date(ms).toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric'}), Th = ms => new Date(ms).toLocaleString('en-US', {timeZone: tz, hour: 'numeric'});
+    const col = s => s == null ? '#1b2633' : s >= 80 ? '#2f9e44' : s >= 60 ? '#74b816' : s >= 40 ? '#e8a317' : s >= 20 ? '#d9480f' : '#a61e1e';
+    const draw = () => {
+      const wins = planWindows(rows, act, tz), picks = [];
+      wins.slice().sort((a, b) => b.score - a.score || a.ms - b.ms).forEach(w => { if (picks.length < 3 && w.score >= 30 && picks.every(p => w.end + 3 * 3600e3 <= p.ms || w.ms >= p.end + 3 * 3600e3)) picks.push(w); });
+      const by = {}; wins.forEach(w => { const k = new Date(w.ms).toLocaleDateString('en-CA', {timeZone: tz}); (by[k] = by[k] || {})[+new Date(w.ms).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24] = w; });
+      const dkeys = Object.keys(by).sort().slice(0, 7), heads = planHeadsUp(rows, days, tz);
+      const lbl = s => s >= 80 ? 'Great' : s >= 60 ? 'Good' : s >= 40 ? 'Fair' : 'Poor';
+      box.innerHTML = `<div class="simbar" style="margin-bottom:12px">${Object.entries(ACTS).map(([k, a]) => `<button class="btn${k === act ? ' on' : ''}" data-act="${k}">${a.icon} ${a.name}</button>`).join('')}</div>
+        ${picks.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">${picks.map((p, i) => `<div class="stat" style="${i ? '' : 'border-color:#51cf66'}">
+            <div class="muted" style="font-size:12px">${i ? (p.score >= 60 ? 'Also good' : 'Next best') : 'Best time this week'}</div>
+            <div style="font-size:${i ? 17 : 20}px;font-weight:700;margin:3px 0">${ACTS[act].icon} ${T(p.ms)}–${Th(p.end)}</div>
+            <div style="font-size:14px">${planWhy(p, act)}</div>
+            <div style="font-size:12px;margin-top:4px;color:${col(p.score)}"><b style="color:${p.score >= 60 ? '#51cf66' : p.score >= 40 ? '#ffd43b' : '#ff6b6b'}">${lbl(p.score)}</b> · ${p.score}/100</div></div>`).join('')}</div>`
+          : `<div class="stat">No good window for ${ACTS[act].name.toLowerCase()} in the next week, according to the forecast.</div>`}
+        <h2 style="margin-top:18px">The week at a glance</h2>
+        <div style="overflow-x:auto"><table style="border-collapse:separate;border-spacing:2px;width:auto;font-size:11px"><tr><th></th>${Array.from({length: 24}, (_, h) => `<th style="text-align:center;padding:2px;font-weight:400">${h % 3 ? '' : h === 0 ? '12a' : h === 12 ? '12p' : h > 12 ? h - 12 + 'p' : h + 'a'}</th>`).join('')}</tr>
+          ${dkeys.map(k => `<tr><td style="padding:2px 6px 2px 0;white-space:nowrap">${new Date(k + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'})}</td>${Array.from({length: 24}, (_, h) => { const w = by[k][h];
+            return `<td title="${w ? `${T(w.ms)}: ${lbl(w.score)} (${w.score}) · ${planWhy(w, act).replace(/"/g, '')}` : ''}" style="width:18px;height:16px;padding:0;border:none;border-radius:3px;background:${col(w ? w.score : null)}"></td>`; }).join('')}</tr>`).join('')}</table></div>
+        <div class="muted" style="font-size:12px;margin-top:4px">Each square is a ${ACTS[act].hrs === 1 ? 'one-hour' : ACTS[act].hrs + '-hour'} window starting at that hour: dark green = great, light green = good, amber = fair, red = poor, dark = outside sensible hours. Hover or tap for details.</div>
+        <h2 style="margin-top:18px">Heads-up</h2>
+        ${heads.length ? heads.map(([i, t]) => `<div style="margin-bottom:5px">${i} ${esc(t)}</div>`).join('') : '<div class="muted">No commute hazards, frost or dangerous heat in the forecast this week.</div>'}`;
+      box.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { act = b.dataset.act; LS('tw_activity', act); draw(); });
+    };
+    draw();
+  }
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
   const lbCity = (p, d, acc) => { try { if (acc) renderLeaderboard($('uLb'), cityLbDays(acc, d.tz), {place: p.name, station: d.now.station, weekOnly: true,
       note: 'Rebuilt from the last week of archived model forecasts.'}); else { const b = $('uLb'); if (b) b.innerHTML = '<div class="muted">The leaderboard needs the accuracy check above.</div>'; } }
     catch (e) { const b = $('uLb'); if (b) b.innerHTML = `<div class="muted">Couldn't build the leaderboard (${esc(e.message)}).</div>`; } };
-  const twCity = (p, d, acc) => { lbCity(p, d, acc); try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf')}); }
+  const twCity = (p, d, acc) => { lbCity(p, d, acc); try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf'), planBox: $('uPl'), nwsHourly: d.hourly, lat: +p.lat, lon: +p.lon}); }
     catch (e) { const b = $('uTw'); if (b) b.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}).</div>`; } };
   const retryLink = (box, msg, fn) => { const b = $(box); if (!b) return;
     b.innerHTML = `<div class="muted">${msg} <a href="#" style="color:#74c0fc">Try again</a></div>`; b.querySelector('a').onclick = e => { e.preventDefault(); fn(); }; };
