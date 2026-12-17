@@ -623,7 +623,7 @@ const alertUnits = t => !isF || !t ? t : t
     return `<div class="now"><div class="ic">${icon(o.text, isDay)}</div><div>
       <div style="font-size:15px;color:var(--muted)">${n} <span style="font-size:12px">(${o.station})</span></div>
       <div class="big">${o.temp_f ?? '–'}°</div>
-      <div style="font-size:16px;margin-top:4px">${o.text || ''}${o.feels_f != null && o.feels_f !== o.temp_f ? ` · feels like ${o.feels_f}°` : ''}</div>
+      <div style="font-size:16px;margin-top:4px">${o.text || ''}${o.feels_f != null ? ` · feels like ${o.feels_f}°` : ''}</div>
       <div class="muted" style="font-size:13px;margin-top:6px">Wind ${wind} · Dew pt ${o.dewpoint_f ?? '–'}° · Humidity ${o.rh ?? '–'}% · Visibility ${o.vis_mi ?? '–'} mi · ${o.pressure_inhg ?? '–'} in</div>
       <div class="muted" style="font-size:12px;margin-top:4px">${o.station_name}, observed ${ago(o.time)}</div></div></div>`; }).join('');
 })();
@@ -793,7 +793,23 @@ const alertUnits = t => !isF || !t ? t : t
   const MODEL_TRY = {HRRR: ['ncep_hrrr_conus', 'gfs_hrrr'], GFS: ['ncep_gfs_global', 'gfs_global', 'ncep_gfs_seamless', 'gfs_seamless'],
                      ECMWF: ['ecmwf_ifs', 'ecmwf_ifs025']};
   const MCOL = {HRRR: '#ff9f1c', GFS: '#2ca02c', ECMWF: '#9467bd'};
-  const nws = async url => { for (let k = 0; k < 2; k++) { const r = await fetch(url, {headers: {Accept: 'application/geo+json'}}); if (r.ok) return r.json(); await new Promise(z => setTimeout(z, 800)); } throw new Error('NWS ' + url); };
+  // fetch with a time limit, so a stalled server can't leave a section stuck on "loading" forever
+  const tfetch = (url, opt = {}, ms = 20000) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+    return fetch(url, {...opt, signal: c.signal}).finally(() => clearTimeout(t)); };
+  const nws = async (url, ms = 20000) => { let err;
+    for (let k = 0; k < 3; k++) { try { const r = await tfetch(url, {headers: {Accept: 'application/geo+json'}}, ms); if (r.ok) return r.json(); err = new Error(`NWS ${r.status}`); }
+      catch (e) { err = e.name === 'AbortError' ? new Error('the weather service took too long to answer') : e; }
+      await new Promise(z => setTimeout(z, 800 * (k + 1))); }
+    throw err || new Error('NWS ' + url); };
+  // NWS "feels like": wind chill when cold and breezy, heat index when hot, else the temperature
+  const feelsLike = (t, v, rh) => { if (t == null) return null; v = v || 0;
+    if (t <= 50 && v > 3) return Math.round(35.74 + 0.6215 * t - 35.75 * Math.pow(v, 0.16) + 0.4275 * t * Math.pow(v, 0.16));
+    if (t >= 80 && rh != null) { let hi = 0.5 * (t + 61 + (t - 68) * 1.2 + rh * 0.094);
+      if (hi >= 80) { hi = -42.379 + 2.04901523 * t + 10.14333127 * rh - 0.22475541 * t * rh - 6.83783e-3 * t * t - 5.481717e-2 * rh * rh
+          + 1.22874e-3 * t * t * rh + 8.5282e-4 * t * rh * rh - 1.99e-6 * t * t * rh * rh;
+        if (rh < 13 && t <= 112) hi -= (13 - rh) / 4 * Math.sqrt((17 - Math.abs(t - 95)) / 17); else if (rh > 85 && t <= 87) hi += (rh - 85) / 10 * (87 - t) / 5; }
+      return Math.round(hi); }
+    return Math.round(t); };
   const c2f = c => c == null ? null : Math.round(c * 9 / 5 + 32), kmh = k => k == null ? null : Math.round(k * 0.621371);
   const expand = (series, amount) => { const out = {}; ((series || {}).values || []).forEach(it => { const [st, dur] = it.validTime.split('/');
       const m = /P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?/.exec(dur); const h = Math.max(1, (+(m && m[1] || 0)) * 24 + (+(m && m[2] || 0)));
@@ -806,7 +822,7 @@ const alertUnits = t => !isF || !t ? t : t
       for (const id of (known[mn] ? [known[mn]] : ids)) {
         const u = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&timezone=auto&forecast_days=7` +
           '&temperature_unit=fahrenheit&precipitation_unit=inch&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum&hourly=temperature_2m';
-        try { const r = await fetch(u); if (!r.ok) continue; const j = await r.json(); if (!j.daily) continue;
+        try { const r = await tfetch(u); if (!r.ok) continue; const j = await r.json(); if (!j.daily) continue;
           out[mn] = j; known[mn] = id; break; } catch (e) { /* try next name */ }
       }
     }
@@ -829,14 +845,14 @@ const alertUnits = t => !isF || !t ? t : t
     const g = {}; ['temperature', 'dewpoint', 'relativeHumidity', 'apparentTemperature', 'skyCover', 'windDirection', 'windSpeed', 'windGust'].forEach(k => g[k] = expand(grid.properties[k]));
     const amt = {}; ['quantitativePrecipitation', 'snowfallAmount', 'iceAccumulation'].forEach(k => amt[k] = expand(grid.properties[k], true));
     const hourly = fh.properties.periods.map(h => { const key = new Date(h.startTime).toISOString().slice(0, 13);
-      return {time: h.startTime, is_day: h.isDaytime, short: h.shortForecast, temp_f: h.temperature, feels_f: c2f(g.apparentTemperature[key]) ?? h.temperature,
+      return {time: h.startTime, is_day: h.isDaytime, short: h.shortForecast, temp_f: h.temperature, feels_f: c2f(g.apparentTemperature[key]) ?? feelsLike(h.temperature, kmh(g.windSpeed[key]), g.relativeHumidity[key]),
         dewpoint_f: c2f(g.dewpoint[key]), rh: g.relativeHumidity[key], sky: g.skyCover[key], pop: (h.probabilityOfPrecipitation || {}).value ?? 0,
         wind_dir: g.windDirection[key], wind_mph: kmh(g.windSpeed[key]), gust_mph: kmh(g.windGust[key]),
         qpf_in: amt.quantitativePrecipitation[key] == null ? null : amt.quantitativePrecipitation[key] / 25.4,
         snow_in: amt.snowfallAmount[key] == null ? null : amt.snowfallAmount[key] / 25.4, ice_in: amt.iceAccumulation[key] == null ? null : amt.iceAccumulation[key] / 25.4}; });
     const v = k => obs && obs[k] && obs[k].value != null ? obs[k].value : null;
     const now = obs ? {time: obs.timestamp, text: obs.textDescription, temp_f: c2f(v('temperature')), dewpoint_f: c2f(v('dewpoint')),
-      feels_f: c2f(v('windChill')) ?? c2f(v('heatIndex')) ?? c2f(v('temperature')), rh: v('relativeHumidity') == null ? null : Math.round(v('relativeHumidity')),
+      feels_f: c2f(v('windChill')) ?? c2f(v('heatIndex')) ?? feelsLike(c2f(v('temperature')), kmh(v('windSpeed')), v('relativeHumidity')), rh: v('relativeHumidity') == null ? null : Math.round(v('relativeHumidity')),
       wind_dir: v('windDirection'), wind_mph: kmh(v('windSpeed')), gust_mph: kmh(v('windGust')),
       vis_mi: v('visibility') == null ? null : Math.round(v('visibility') / 160.934) / 10,
       pressure_inhg: (v('barometricPressure') || v('seaLevelPressure')) == null ? null : Math.round((v('barometricPressure') || v('seaLevelPressure')) / 338.639) / 10,
@@ -861,7 +877,7 @@ const alertUnits = t => !isF || !t ? t : t
     const nowHtml = o ? (() => { const hr = +new Date(o.time).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}); const isDay = hr >= 7 && hr < 18;
       const wind = o.wind_mph == null ? '–' : o.wind_mph === 0 ? 'Calm' : `${compass(o.wind_dir)} ${o.wind_mph} mph` + (o.gust_mph ? `, gusts ${o.gust_mph}` : '');
       return `<div class="now"><div class="ic">${icon(o.text, isDay)}</div><div><div style="font-size:15px;color:var(--muted)">${p.name} <span style="font-size:12px">(${o.station})</span></div>
-        <div class="big">${o.temp_f ?? '–'}°</div><div style="font-size:16px;margin-top:4px">${o.text || ''}${o.feels_f != null && o.feels_f !== o.temp_f ? ` · feels like ${o.feels_f}°` : ''}</div>
+        <div class="big">${o.temp_f ?? '–'}°</div><div style="font-size:16px;margin-top:4px">${o.text || ''}${o.feels_f != null ? ` · feels like ${o.feels_f}°` : ''}</div>
         <div class="muted" style="font-size:13px;margin-top:6px">Wind ${wind} · Dew pt ${o.dewpoint_f ?? '–'}° · Humidity ${o.rh ?? '–'}% · Visibility ${o.vis_mi ?? '–'} mi · ${o.pressure_inhg ?? '–'} in</div>
         <div class="muted" style="font-size:12px;margin-top:4px">${o.station_name}, observed ${ago(o.time)}</div></div></div>`; })()
       : '<div class="muted">No nearby airport report right now.</div>';
@@ -959,7 +975,7 @@ const alertUnits = t => !isF || !t ? t : t
     const ck = 'tw_acc_' + p.id, c = LS(ck);
     if (!force && c && c.d.station === stationId && Date.now() - c.t < 60 * 60e3) return c.d;
     const start = new Date(Date.now() - 7 * 86400e3).toISOString().slice(0, 19) + 'Z';
-    const ob = await nws(`https://api.weather.gov/stations/${stationId}/observations?start=${start}&limit=500`);
+    const ob = await nws(`https://api.weather.gov/stations/${stationId}/observations?start=${start}&limit=500`, 25000);
     const obs = {};   // 'YYYY-MM-DDTHH' (UTC) -> {t, td, w, dist}
     (ob.features || []).forEach(f => { const q = f.properties, t = Date.parse(q.timestamp); if (!q.temperature || q.temperature.value == null) return;
       const hr = Math.round(t / 3600e3) * 3600e3, dist = Math.abs(t - hr); if (dist > 15 * 60e3) return;
@@ -969,13 +985,14 @@ const alertUnits = t => !isF || !t ? t : t
     const known = LS('tw_model_ids') || {}, vars = ['temperature_2m_previous_day1', 'temperature_2m_previous_day2', 'temperature_2m_previous_day3',
       'dew_point_2m_previous_day1', 'wind_speed_10m_previous_day1'];
     const out = {station: stationId, obs, models: {}};
-    for (const [mn, ids] of Object.entries(MODEL_TRY)) {
-      for (const id of (known[mn] ? [known[mn]] : ids)) {
-        try { const r = await fetch(`https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}&models=${id}` +
+    await Promise.all(Object.entries(MODEL_TRY).map(async ([mn, ids]) => {
+      for (const id of [...new Set([known[mn], ...ids].filter(Boolean))]) {
+        try { const r = await tfetch(`https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}&models=${id}` +
             `&hourly=${vars.join(',')}&past_days=7&forecast_days=1&timezone=GMT`);
-          if (!r.ok) continue; const j = await r.json(); if (!j.hourly) continue; out.models[mn] = j.hourly; break; } catch (e) { }
+          if (!r.ok) continue; const j = await r.json(); if (!j.hourly) continue; out.models[mn] = j.hourly; return; } catch (e) { }
       }
-    }
+    }));
+    if (!Object.keys(out.models).length) throw new Error("the model archive didn't answer");
     LS(ck, {t: Date.now(), d: out}); return out;
   }
   function scoreAccuracy(a) {
@@ -1154,7 +1171,7 @@ const alertUnits = t => !isF || !t ? t : t
   async function balloon(site) {
     const now = Date.now(); let t = new Date(Math.floor((now - 100 * 60e3) / 43200e3) * 43200e3);
     for (let k = 0; k < 4; k++, t = new Date(t - 43200e3)) {
-      try { const r = await fetch(`https://mesonet.agron.iastate.edu/json/raob.py?station=${site.id}&ts=${t.toISOString().slice(0, 19)}Z`);
+      try { const r = await tfetch(`https://mesonet.agron.iastate.edu/json/raob.py?station=${site.id}&ts=${t.toISOString().slice(0, 19)}Z`);
         if (!r.ok) continue; const j = await r.json(), pr = ((j.profiles || [])[0] || {}).profile || [];
         const prof = pr.filter(q => q.pres != null && q.hght != null).map(q => ({p: q.pres, z: q.hght, t: q.tmpc, td: q.dwpc, wd: q.drct, ws: q.sknt}))
           .sort((a, b) => b.p - a.p).filter((q, i, a) => i === 0 || q.p < a[i - 1].p);
@@ -1178,7 +1195,7 @@ const alertUnits = t => !isF || !t ? t : t
     await Promise.all(Object.entries(SND_TRY).map(async ([mn, ids]) => {
       const first = [known[mn], mk[mn]].filter(Boolean), order = [...new Set([...first, ...ids])];
       for (const id of order) {
-        try { const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&hourly=${vars.join(',')}` +
+        try { const r = await tfetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&hourly=${vars.join(',')}` +
             `&wind_speed_unit=kn&timezone=GMT&past_days=${pastDays}&forecast_days=3`);
           if (!r.ok) continue; const j = await r.json(); if (!j.hourly || !hasUpper(j, iso)) continue;
           out[mn] = j; if (!iso) { known[mn] = id; LS('tw_snd_ids2', known); } return; } catch (e) { }
@@ -1341,16 +1358,29 @@ const alertUnits = t => !isF || !t ? t : t
 
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
+  let showGen = 0;
+  const retryLink = (box, msg, fn) => { const b = $(box); if (!b) return;
+    b.innerHTML = `<div class="muted">${msg} <a href="#" style="color:#74c0fc">Try again</a></div>`; b.querySelector('a').onclick = e => { e.preventDefault(); fn(); }; };
+  function runAccuracy(p, d, force, gen) {
+    const b = $('uAcc'); if (b) b.innerHTML = `<div class="muted">Checking the last 7 days of forecasts against ${d.now.station}…</div>`;
+    const slow = setTimeout(() => { const x = $('uAcc'); if (gen === showGen && x && !x.querySelector('table'))
+      x.innerHTML = `<div class="muted">Still working: the weather service is slow right now. This usually finishes within a minute.</div>`; }, 12000);
+    loadAccuracy(p, d.now.station, force).then(a => { if (gen === showGen) renderAccuracy(p, a, d.tz); })
+      .catch(e => { if (gen === showGen) retryLink('uAcc', `Couldn't load the accuracy check (${e.message}).`, () => runAccuracy(p, d, true, gen)); })
+      .finally(() => clearTimeout(slow));
+  }
+  function runSoundings(p, d, force, gen) {
+    loadSoundings(p, force).then(x => { if (gen === showGen) renderSoundings(p, x, d.tz); })
+      .catch(e => { if (gen === showGen) retryLink('uSnd', `Couldn't load soundings (${e.message}).`, () => { const b = $('uSnd'); if (b) b.innerHTML = '<div class="muted">Loading…</div>'; runSoundings(p, d, true, gen); }); });
+  }
   async function show(p, force) {
-    const area = $('userArea');
+    const gen = ++showGen, area = $('userArea');
     area.style.display = 'block'; kcSections().forEach(s => s.style.display = 'none');
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
-    try { const d = await loadPlace(p, force); render(p, d);
-      if (d.now) loadAccuracy(p, d.now.station, force).then(a => renderAccuracy(p, a, d.tz))
-        .catch(e => { const b = $('uAcc'); if (b) b.innerHTML = `<div class="muted">Couldn't load the accuracy check (${e.message}).</div>`; });
-      loadSoundings(p, force).then(x => renderSoundings(p, x, d.tz))
-        .catch(e => { const b = $('uSnd'); if (b) b.innerHTML = `<div class="muted">Couldn't load soundings (${e.message}).</div>`; }); }
-    catch (e) { area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
+    try { const d = await loadPlace(p, force); if (gen !== showGen) return; render(p, d);
+      if (d.now) runAccuracy(p, d, force, gen);
+      runSoundings(p, d, force, gen); }
+    catch (e) { if (gen !== showGen) return; area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
       $('uRetry').onclick = ev => { ev.preventDefault(); show(p, true); }; }
   }
   function chips() {
@@ -1375,9 +1405,9 @@ const alertUnits = t => !isF || !t ? t : t
     $('locResults').innerHTML = '<span class="muted">Searching…</span>';
     try {
       let res = [];
-      if (/^\d{5}$/.test(q)) { const r = await fetch(`https://api.zippopotam.us/us/${q}`); if (r.ok) { const j = await r.json();
+      if (/^\d{5}$/.test(q)) { const r = await tfetch(`https://api.zippopotam.us/us/${q}`); if (r.ok) { const j = await r.json();
         res = j.places.map(z => ({name: `${z['place name']}, ${z['state abbreviation']}`, lat: +z.latitude, lon: +z.longitude, sub: `ZIP ${q}`})); } }
-      if (!res.length) { const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json&countryCode=US`);
+      if (!res.length) { const r = await tfetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json&countryCode=US`);
         const j = await r.json(); res = (j.results || []).map(x => ({name: `${x.name}, ${x.admin1 || ''}`.replace(/, $/, ''), lat: x.latitude, lon: x.longitude, sub: x.admin2 ? `${x.admin2} County` : ''})); }
       $('locResults').innerHTML = res.length ? res.map((x, i) => `<button class="btn" data-i="${i}" style="margin:4px 6px 0 0">${x.name} <span class="muted" style="font-size:12px">${x.sub}</span></button>`).join('')
         : '<span class="muted">No US places found. Try "City, ST" or a 5-digit ZIP.</span>';

@@ -54,6 +54,32 @@ def _expand(series: dict, amount=False) -> dict:
     return out
 
 
+def feels_like(temp_f, wind_mph, rh):
+    """NWS 'feels like': wind chill when cold and breezy, heat index when hot, otherwise the temperature."""
+    if temp_f is None:
+        return None
+    t, v = float(temp_f), float(wind_mph or 0)
+    if t <= 50 and v > 3:
+        return round(35.74 + 0.6215 * t - 35.75 * v ** 0.16 + 0.4275 * t * v ** 0.16)
+    if t >= 80 and rh is not None:
+        r = float(rh)
+        hi = 0.5 * (t + 61 + (t - 68) * 1.2 + r * 0.094)
+        if hi >= 80:
+            hi = (-42.379 + 2.04901523 * t + 10.14333127 * r - 0.22475541 * t * r - 6.83783e-3 * t * t
+                  - 5.481717e-2 * r * r + 1.22874e-3 * t * t * r + 8.5282e-4 * t * r * r - 1.99e-6 * t * t * r * r)
+            if r < 13 and 80 <= t <= 112:
+                hi -= (13 - r) / 4 * ((17 - abs(t - 95)) / 17) ** 0.5
+            elif r > 85 and 80 <= t <= 87:
+                hi += (r - 85) / 10 * (87 - t) / 5
+        return round(hi)
+    return round(t)
+
+
+def first(*vals):
+    """First value that isn't None (unlike `or`, keeps a real 0)."""
+    return next((v for v in vals if v is not None), None)
+
+
 def fetch_hourly(pt: dict) -> list[dict]:
     hourly = _get(pt["forecastHourly"])["properties"].get("periods", [])
     grid = _get(pt["forecastGridData"])["properties"]
@@ -69,9 +95,10 @@ def fetch_hourly(pt: dict) -> list[dict]:
         t = datetime.fromisoformat(p["startTime"]).astimezone(timezone.utc)
         key = t.strftime("%Y-%m-%dT%H")
         temp = p["temperature"] if p.get("temperatureUnit") == "F" else c2f(p["temperature"])
+        wmph = kmh(g["windSpeed"].get(key))
         rows.append({
             "time": t.isoformat(), "is_day": p.get("isDaytime"), "short": p.get("shortForecast", ""),
-            "temp_f": temp, "feels_f": c2f(g["apparentTemperature"].get(key)) or temp,
+            "temp_f": temp, "feels_f": first(c2f(g["apparentTemperature"].get(key)), feels_like(temp, wmph, g["relativeHumidity"].get(key))),
             "dewpoint_f": c2f(g["dewpoint"].get(key)), "rh": g["relativeHumidity"].get(key),
             "sky": g["skyCover"].get(key), "pop": (p.get("probabilityOfPrecipitation") or {}).get("value")
             if (p.get("probabilityOfPrecipitation") or {}).get("value") is not None else g["probabilityOfPrecipitation"].get(key),
@@ -112,7 +139,8 @@ def fetch_latest_obs(station: str) -> dict:
     c2f = lambda c: None if c is None else round(c * 9 / 5 + 32)
     kmh2mph = lambda k: None if k is None else round(k * 0.621371)
     temp = c2f(_v(p, "temperature"))
-    feels = c2f(_v(p, "windChill")) or c2f(_v(p, "heatIndex")) or temp
+    feels = first(c2f(_v(p, "windChill")), c2f(_v(p, "heatIndex")),
+                  feels_like(temp, kmh2mph(_v(p, "windSpeed")), _v(p, "relativeHumidity")))
     vis = _v(p, "visibility")
     pres = _v(p, "barometricPressure") or _v(p, "seaLevelPressure")
     return {
