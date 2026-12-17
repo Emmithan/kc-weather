@@ -1736,6 +1736,44 @@ const alertUnits = t => !isF || !t ? t : t
   // "Rain starts at...": Open-Meteo's 15-minute HRRR precipitation for each point.
   const IEM_TMS = 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/';
   const radarMaps = {};
+  // HRRR forecast radar comes on a 3 km grid. Each tile is resampled smoothly to that grid, then (when the server
+  // allows pixel access) the edges are made crisp again and colors snapped back to the radar color bands, giving
+  // smooth, rounded, sharp-edged shapes. Finished tiles are kept (compressed) so looping doesn't redo the work.
+  const smoothCache = new Map(); let smoothNoCors = false;
+  const SmoothTiles = (typeof L !== 'undefined') ? L.GridLayer.extend({
+    initialize(url, options) { this._url = url; L.GridLayer.prototype.initialize.call(this, options); },
+    createTile(c, done) {
+      const tile = document.createElement('canvas'); tile.width = tile.height = 256; const g = tile.getContext('2d');
+      const url = this._url.replace('{z}', c.z).replace('{x}', c.x).replace('{y}', c.y), lat = this.options.lat || 38;
+      const cached = smoothCache.get(url);
+      if (cached) { const im = new Image(); im.onload = () => { g.drawImage(im, 0, 0); done(null, tile); }; im.src = cached; return tile; }
+      const mpp = 156543.03 * Math.cos(lat * Math.PI / 180) / Math.pow(2, c.z), box = Math.max(1, 3000 / mpp);
+      const step = (src, size) => { const c2 = document.createElement('canvas'); c2.width = c2.height = size; const g2 = c2.getContext('2d');
+        g2.imageSmoothingEnabled = true; g2.imageSmoothingQuality = 'high'; g2.drawImage(src, 0, 0, size, size); return c2; };
+      const finish = (img, pix) => {
+        g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+        if (!pix) { g.drawImage(step(img, Math.max(8, Math.round(256 / (box * 1.2)))), 0, 0, 256, 256); done(null, tile); return; }
+        // palette of the original tile's colors
+        const o = step(img, 256).getContext('2d').getImageData(0, 0, 256, 256).data, pal = [], seen = new Set();
+        for (let i = 0; i < o.length; i += 4) { if (o[i + 3] < 100) continue; const k = (o[i] << 16) | (o[i + 1] << 8) | o[i + 2]; if (!seen.has(k) && pal.length < 48) { seen.add(k); pal.push([o[i], o[i + 1], o[i + 2], o[i + 3]]); } }
+        g.drawImage(step(step(img, Math.max(8, Math.round(256 / box))), 128), 0, 0, 256, 256);
+        if (!pal.length) { done(null, tile); try { smoothCache.set(url, tile.toDataURL()); } catch (e) { } return; }
+        const id = g.getImageData(0, 0, 256, 256), d = id.data, memo = new Map();
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 105) { d[i + 3] = 0; continue; }              // crisp edge where the smoothed outline crosses halfway
+          const k = ((d[i] >> 3) << 10) | ((d[i + 1] >> 3) << 5) | (d[i + 2] >> 3); let best = memo.get(k);
+          if (best === undefined) { let bd = 1e9; best = 0; pal.forEach((q, j) => { const dd = (q[0] - d[i]) ** 2 + (q[1] - d[i + 1]) ** 2 + (q[2] - d[i + 2]) ** 2; if (dd < bd) { bd = dd; best = j; } }); memo.set(k, best); }
+          const q = pal[best]; d[i] = q[0]; d[i + 1] = q[1]; d[i + 2] = q[2]; d[i + 3] = q[3];
+        }
+        g.putImageData(id, 0, 0); done(null, tile);
+        try { if (smoothCache.size > 600) smoothCache.delete(smoothCache.keys().next().value); smoothCache.set(url, tile.toDataURL()); } catch (e) { }
+      };
+      const load = (cors, retry) => { const img = new Image(); if (cors) img.crossOrigin = 'anonymous';
+        img.onload = () => { try { finish(img, cors); } catch (e) { finish(img, false); } };
+        img.onerror = () => { if (cors) { smoothNoCors = true; load(false, retry); } else if (!retry) setTimeout(() => load(false, true), 4000); else done(new Error('tile'), tile); };
+        img.src = url + (retry ? '?retry=' + Date.now() : ''); };
+      load(!smoothNoCors, false); return tile; }
+  }) : null;
   async function rainTiming(points) {
     const r = await tfetch(`https://api.open-meteo.com/v1/forecast?latitude=${points.map(p => (+p.lat).toFixed(4)).join(',')}&longitude=${points.map(p => (+p.lon).toFixed(4)).join(',')}` +
       '&minutely_15=precipitation,rain,snowfall&forecast_minutely_15=24&past_minutely_15=1&precipitation_unit=inch&timezone=GMT', {}, 20000);
@@ -1802,15 +1840,17 @@ const alertUnits = t => !isF || !t ? t : t
     const stampOf = ms => new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 12);
     for (let m = 55; m >= 0; m -= 5) frames.push({layer: `ridge::USCOMP-N0Q-${stampOf(latest - m * 60e3)}`, ms: latest - m * 60e3, fc: false, now: m === 0});
     const tl = fr => { if (fr.tl) return fr.tl;
-      fr.tl = L.tileLayer((fr.fc ? IEM_TMS : 'https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/') + fr.layer + '/{z}/{x}/{y}.png',
-        {opacity: 0.8, maxNativeZoom: fr.fc ? 9 : 10, maxZoom: 10, pane: 'radar', updateWhenIdle: true, keepBuffer: 1});
+      fr.tl = fr.fc && SmoothTiles
+        ? new SmoothTiles(IEM_TMS + fr.layer + '/{z}/{x}/{y}.png', {opacity: 0.8, maxNativeZoom: 9, maxZoom: 10, pane: 'radar', updateWhenIdle: true, keepBuffer: 1, lat: opt.lat})
+        : L.tileLayer((fr.fc ? IEM_TMS : 'https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/') + fr.layer + '/{z}/{x}/{y}.png',
+          {opacity: 0.8, maxNativeZoom: fr.fc ? 9 : 10, maxZoom: 10, pane: 'radar', updateWhenIdle: true, keepBuffer: 1});
       // a tile that fails (still being made, or a hiccup) gets one more try a few seconds later instead of leaving a hole
       fr.tl.on('tileerror', e => { const img = e.tile; if (!img || img.dataset.retried) return; img.dataset.retried = '1';
         setTimeout(() => { if (!dead) img.src = e.tile.src.split('?')[0] + '?retry=' + Date.now(); }, 4000); });
       return fr.tl; };
     // smooth the blocky source grids (radar ~1 km, HRRR 3 km): blur by about half a grid box at the current zoom
     const setBlur = () => { const f = frames[cur]; if (!f) return; const mpp = 156543.03 * Math.cos(opt.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
-      rp.style.filter = f.fc ? `blur(${Math.min(4, Math.max(1, 3000 / mpp * 0.4)).toFixed(2)}px) saturate(1.3) contrast(1.08)` : `blur(${Math.min(2.2, Math.max(0.5, 1000 / mpp * 0.45)).toFixed(2)}px) saturate(1.15) contrast(1.08)`; };
+      rp.style.filter = f.fc ? `blur(${smoothNoCors ? Math.min(2.5, Math.max(0.8, 3000 / mpp * 0.25)).toFixed(2) : '0.7'}px) saturate(1.2)` : `blur(${Math.min(2.2, Math.max(0.5, 1000 / mpp * 0.45)).toFixed(2)}px) saturate(1.15) contrast(1.08)`; };
     const sl = document.getElementById(opt.id + 'Sl'), lbl = document.getElementById(opt.id + 'Lbl'), play = document.getElementById(opt.id + 'Play');
     let cur = frames.length - 1, timer = null, onMap = new Set(), dead = false;
     const show = i => {
