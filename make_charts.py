@@ -364,14 +364,43 @@ details.why p{margin:8px 0 2px;line-height:1.55;max-width:900px}
 #userArea>section{margin-bottom:20px}
 @media(max-width:900px){.acgrid{grid-template-columns:1fr !important}}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#263445;margin-right:4px}
+header{padding-right:76px}main section{scroll-margin-top:14px}
+#menuBtn{position:fixed;top:14px;right:14px;z-index:2001;width:46px;height:46px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(23,33,44,.95);color:var(--text);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+#menuBtn:hover{border-color:#8ea0b4}
+#menuBack{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2002;display:none}
+#menu{position:fixed;top:0;right:0;height:100%;width:min(320px,86vw);background:var(--card);border-left:1px solid var(--line);z-index:2003;
+  transform:translateX(105%);transition:transform .22s ease;overflow-y:auto;padding:16px 16px 30px}
+body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
+#menu .mhead{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:17px;margin-bottom:14px}
+#menu .mhead button{background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer}
+#menu .msec{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:16px 0 8px;font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.seg button{background:#0f1720;color:var(--text);border:none;padding:7px 16px;font-size:14px;cursor:pointer}
+.seg button.on{background:#ffb347;color:#0f1720;font-weight:700}
+#menuList a{display:block;padding:9px 10px;border-radius:8px;color:var(--text);text-decoration:none;font-size:15px}
+#menuList a:hover{background:#263445}
+@media(max-width:700px){#menuBtn{top:10px;right:10px;width:42px;height:42px}header{padding-right:64px}}
 </style></head><body>
+<button id="menuBtn" aria-label="Open menu" title="Menu">☰</button>
+<div id="menuBack"></div>
+<nav id="menu" aria-label="Menu">
+  <div class="mhead"><span>Timberwolf Wx</span><button id="menuX" aria-label="Close menu">✕</button></div>
+  <div class="msec">Temperature units</div>
+  <div class="seg" data-units><button data-u="F">°F</button><button data-u="C">°C</button></div>
+  <div class="muted" style="font-size:12px;margin-top:6px">For balloon and upper-air numbers. Forecasts and current conditions are always in °F.</div>
+  <div class="msec">Jump to</div>
+  <div id="menuList"></div>
+</nav>
 <header>
   <div style="display:flex;align-items:center;gap:12px">
     <img src="icons/icon-192.png" alt="" style="width:40px;height:40px;border-radius:10px">
     <div><h1>Timberwolf Wx</h1>
       <div class="muted" style="font-size:14px">Five models, graded against real weather balloons and airport observations.</div></div>
   </div>
-  <div class="muted" style="font-size:13px">Olathe &amp; Gardner, KS · updated __UPDATED__</div>
+  <div class="muted" style="font-size:13px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <span>Olathe &amp; Gardner, KS · updated __UPDATED__</span>
+    <span class="seg" data-units title="Temperature units for balloon and upper-air numbers"><button data-u="F">°F</button><button data-u="C">°C</button></span></div>
 </header>
 <details class="why">
   <summary>Why Timberwolf Wx?</summary>
@@ -501,6 +530,40 @@ const ALERTS = __ALERTS__;
 const SIM = __SIM__;
 const SIMLEG = __SIMLEG__;
 const SURFVER = __SURFVER__;
+
+// ---- temperature units (balloon / upper-air numbers are stored in °C)
+const UNIT = (() => { try { return localStorage.getItem('tw_units') || 'C'; } catch (e) { return 'C'; } })();
+const isF = UNIT === 'F', UT = isF ? '°F' : '°C', UL = isF ? '°F/kft' : '°C/km';
+const num = v => v !== null && v !== undefined && !Number.isNaN(v) && typeof v === 'number';
+const cT = v => num(v) && isF ? v * 1.8 + 32 : v;          // temperature
+const cL = v => num(v) && isF ? v * 1.8 / 3.281 : v;       // lapse rate: °C per km -> °F per 1000 ft
+if (isF) SUMMARY.forEach(r => { for (const k in r) { if (/_c$/.test(k)) r[k] = cT(r[k]); else if (/^lr_/.test(k)) r[k] = cL(r[k]); } });
+document.querySelectorAll('[data-units] button').forEach(b => {
+  b.classList.toggle('on', b.dataset.u === UNIT);
+  b.onclick = () => { if (b.dataset.u === UNIT) return;
+    try { localStorage.setItem('tw_units', b.dataset.u); sessionStorage.setItem('tw_scroll', String(window.scrollY)); } catch (e) { }
+    location.reload(); };
+});
+(() => { let y = null; try { y = sessionStorage.getItem('tw_scroll'); sessionStorage.removeItem('tw_scroll'); } catch (e) { }
+  if (y === null) return; const go = () => window.scrollTo(0, +y); setTimeout(go, 60); window.addEventListener('load', go); setTimeout(go, 1500); })();
+
+// ---- menu: jump to any section on the page
+(() => {
+  const open = () => { build(); document.body.classList.add('menuOpen'); }, close = () => document.body.classList.remove('menuOpen');
+  const build = () => {
+    const hs = [...document.querySelectorAll('main section > h2:first-child')].filter(h => h.offsetParent !== null);
+    const items = [['Locations', document.getElementById('locBar')]].concat(hs.map(h => {
+      let t = h.textContent.replace(/\s+/g, ' ').trim(); t = t.split(' (')[0]; if (t.includes(':') && t.indexOf(':') > 4) t = t.split(':')[0];
+      return [t, h.parentElement]; }));
+    const list = document.getElementById('menuList'); list.innerHTML = '';
+    items.forEach(([t, el]) => { const a = document.createElement('a'); a.href = '#'; a.textContent = t;
+      a.onclick = e => { e.preventDefault(); close(); setTimeout(() => el.scrollIntoView({behavior: 'smooth', block: 'start'}), 60); }; list.appendChild(a); });
+    const top = document.createElement('a'); top.href = '#'; top.textContent = '↑ Back to top';
+    top.onclick = e => { e.preventDefault(); close(); window.scrollTo({top: 0, behavior: 'smooth'}); }; list.appendChild(top);
+  };
+  document.getElementById('menuBtn').onclick = open; document.getElementById('menuX').onclick = close; document.getElementById('menuBack').onclick = close;
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+})();
 Chart.defaults.color = '#8ea0b4'; Chart.defaults.borderColor = '#263445';
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const f = (v, d=0) => (v === null || v === undefined || Number.isNaN(v)) ? '–' : Number(v).toFixed(d);
@@ -536,7 +599,12 @@ const ago = iso => { if (!iso) return ''; const m = Math.round((Date.now() - new
   return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} h ago` : `${Math.round(m/1440)} d ago`; };
 const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(d / 22.5) % 16];
 // ---- alerts banner
-(() => { const al = (ALERTS.alerts || []); if (!al.length) return;
+// alert text from the collector is in °C: convert it when °F is chosen (misses are differences, the balloon reading is a temperature)
+const alertUnits = t => !isF || !t ? t : t
+  .replace(/by ≥ (-?[\d.]+) °C/g, (_, x) => `by ≥ ${+(x * 1.8).toFixed(1)} °F`)
+  .replace(/Balloon (-?[\d.]+) °C/g, (_, x) => `Balloon ${(x * 1.8 + 32).toFixed(1)} °F`)
+  .replace(/Worst: (.*?) °C/g, (_, l) => 'Worst: ' + l.replace(/( h )(-?\d+\.\d+)/g, (m, h, x) => h + (x * 1.8).toFixed(1)) + ' °F');
+(() => { const al = (ALERTS.alerts || []).map(a => ({...a, title: alertUnits(a.title), message: alertUnits(a.message)})); if (!al.length) return;
   const st = {warning:['#5c1f24','#ff6b6b','⚠️'], watch:['#4a3a12','#ffb347','🔶'], advisory:['#3b3a14','#ffd43b','🟡'], info:['#1d3349','#74c0fc','ℹ️']};
   const box = document.getElementById('alertBox'); box.style.display = 'block';
   box.innerHTML = al.map(a => { const [bg, fg, ic] = st[a.level] || st.info;
@@ -1161,7 +1229,8 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     g.fillStyle = '#0f1720'; g.fillRect(0, 0, W, H); g.save(); g.beginPath(); g.rect(L, T, pw, ph); g.clip();
     const line = (pts, col, w, dash) => { g.strokeStyle = col; g.lineWidth = w; g.setLineDash(dash || []); g.beginPath(); pts.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); g.setLineDash([]); };
     const pr = []; for (let p = PMAX; p >= PMIN; p -= 10) pr.push(p);
-    for (let t = -120; t <= 50; t += 10) if (t !== 0) line(pr.map(p => [X(t, p), Y(p)]), 'rgba(142,160,180,.18)', 1);
+    const iso = isF ? Array.from({length: 18}, (_, k) => (-220 + 20 * k - 32) / 1.8) : Array.from({length: 18}, (_, k) => -120 + 10 * k);
+    iso.forEach(t => { if (Math.abs(t) > 0.01) line(pr.map(p => [X(t, p), Y(p)]), 'rgba(142,160,180,.18)', 1); });
     line(pr.map(p => [X(0, p), Y(p)]), 'rgba(116,192,252,.85)', 1.4, [7, 5]);
     for (let th = 250; th <= 460; th += 10) line(pr.map(p => [X(th * Math.pow(p / 1000, 0.2857) - 273.15, p), Y(p)]), 'rgba(255,179,71,.13)', 1);
     for (let t0 = -10; t0 <= 35; t0 += 5) { let t = t0; const pts = []; for (let p = 1000; p >= 200; p -= 10) { pts.push([X(t, p), Y(p)]); t -= moistLapse(p, t) * 10; } line(pts, 'rgba(81,207,102,.13)', 1, [4, 4]); }
@@ -1173,11 +1242,13 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     g.restore();
     g.fillStyle = '#8ea0b4'; g.font = '11px system-ui'; g.textAlign = 'right';
     [1000, 850, 700, 500, 300, 200, 100].forEach(p => { g.fillText(p, L - 5, Y(p) + 4); g.strokeStyle = 'rgba(142,160,180,.25)'; g.beginPath(); g.moveTo(L, Y(p)); g.lineTo(L + pw, Y(p)); g.stroke(); });
-    g.textAlign = 'center'; for (let t = -40; t <= 50; t += 10) g.fillText(t + '°', X(t, PMAX), T + ph + 16);
+    g.textAlign = 'center';
+    if (isF) for (let tf = -40; tf <= 120; tf += 20) g.fillText(tf + '°F', X((tf - 32) / 1.8, PMAX), T + ph + 16);
+    else for (let t = -40; t <= 50; t += 10) g.fillText(t + '°', X(t, PMAX), T + ph + 16);
     { // label the 0°C line where it leaves the plot (right edge or top)
       let pl = PMIN; for (let p = PMAX; p >= PMIN; p -= 5) { if (X(0, p) > L + pw - 4) { pl = p + 5; break; } }
       const lx = Math.min(X(0, pl), L + pw - 4), ly = Y(pl);
-      g.font = 'bold 11px system-ui'; g.fillStyle = '#74c0fc'; g.textAlign = 'right'; g.fillText('0°C', lx - 4, Math.max(T + 12, ly + 14)); g.font = '11px system-ui'; }
+      g.font = 'bold 11px system-ui'; g.fillStyle = '#74c0fc'; g.textAlign = 'right'; g.fillText(isF ? '32°F' : '0°C', lx - 4, Math.max(T + 12, ly + 14)); g.font = '11px system-ui'; }
     g.strokeStyle = '#263445'; g.strokeRect(L, T, pw, ph);
     // wind barbs (first layer with wind)
     const wl = layers.find(l => l.prof.some(r => r.ws != null)); if (wl) { let last = 1e9;
@@ -1221,7 +1292,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
       <div class="simbar"><span class="muted">Sounding</span> <span id="sSrc"></span> <select id="sTime"></select></div>
       <div class="simwrap" style="grid-template-columns:minmax(0,600px) minmax(260px,1fr)">
         <div><canvas id="sSkew" style="width:100%;border-radius:10px;border:1px solid var(--line)"></canvas>
-          <div class="muted" style="font-size:12px;margin-top:4px">Red = temperature · green = dew point · solid blue = wet bulb · dashed blue = 0°C (freezing) line · dashed white = surface parcel · barbs = wind (kt)</div></div>
+          <div class="muted" style="font-size:12px;margin-top:4px">Red = temperature · green = dew point · solid blue = wet bulb · dashed blue = ${isF ? '32°F' : '0°C'} (freezing) line · dashed white = surface parcel · barbs = wind (kt)</div></div>
         <div class="simside"><canvas id="sHodo" style="width:100%;max-width:300px;border-radius:10px;border:1px solid var(--line)"></canvas>
           <div class="muted" style="font-size:12px">Hodograph (kt): red 0–1 km, green 1–3, yellow 3–6, blue 6–10 · circle = Bunkers right mover</div>
           <div style="overflow-x:auto"><table id="sParams"></table></div></div></div>
@@ -1243,7 +1314,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
       $('sParams').innerHTML = `<tr><th colspan="2" style="text-align:left">${src === 'balloon' ? 'Balloon ' + s.site.id : src} · ${lt(valid)}</th></tr>` + [
         ['SBCAPE / CIN', `${f(a.sbcape)} / ${f(a.sbcin)}`, sevCell(a.sbcape, 500, 2000)], ['MLCAPE / CIN', `${f(a.mlcape)} / ${f(a.mlcin)}`, sevCell(a.mlcape, 250, 1000)],
         ['MUCAPE', f(a.mucape), sevCell(a.mucape, 500, 2000)], ['SB / ML LCL (m)', `${f(a.sb_lcl_m)} / ${f(a.ml_lcl_m)}`, ''],
-        ['700–500 lapse rate', `${f(a.lr_700_500, 1)} °C/km`, sevCell(a.lr_700_500, 7, 8)], ['0–3 km lapse rate', `${f(a.lr_0_3km, 1)} °C/km`, ''],
+        ['700–500 lapse rate', `${f(cL(a.lr_700_500), 1)} ${UL}`, sevCell(a.lr_700_500, 7, 8)], ['0–3 km lapse rate', `${f(cL(a.lr_0_3km), 1)} ${UL}`, ''],
         ['0–1 / 0–6 km shear', `${f(a.shear_0_1)} / ${f(a.shear_0_6)} kt`, sevCell(a.shear_0_6, 35, 50)], ['0–1 / 0–3 km SRH', `${f(a.srh_0_1)} / ${f(a.srh_0_3)} m²/s²`, sevCell(a.srh_0_1, 100, 200)],
         ['Bunkers right mover', a.rm ? `${a.rm.dir}° @ ${a.rm.kt} kt` : '–', ''], ['STP (fixed)', f(a.stp, 1), sevCell(a.stp, 0.5, 1)], ['SCP', f(a.scp, 1), sevCell(a.scp, 1, 4)],
         ['Precipitable water', `${f(a.pw_in, 2)}"`, ''], ['Freezing level', a.frz_ft == null ? '–' : `${f(a.frz_ft)} ft`, ''],
@@ -1257,13 +1328,13 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     // verification table
     const ob0 = s.balloon ? analyze(s.balloon.prof) : null;
     if (s.balloon && ob0.n >= 5 && Object.keys(s.verify).length) {
-      const ob = ob0, rows = [['850 mb temp (°C)', x => x.l850.t, 1], ['850 mb dew pt (°C)', x => x.l850.td, 1], ['700 mb temp (°C)', x => x.l700.t, 1],
-        ['500 mb temp (°C)', x => x.l500.t, 1], ['500 mb height (m)', x => x.l500.z, 0], ['Precipitable water (in)', x => x.pw_in, 2], ['MUCAPE (J/kg)', x => x.mucape, 0],
+      const ob = ob0, rows = [[`850 mb temp (${UT})`, x => cT(x.l850.t), 1], [`850 mb dew pt (${UT})`, x => cT(x.l850.td), 1], [`700 mb temp (${UT})`, x => cT(x.l700.t), 1],
+        [`500 mb temp (${UT})`, x => cT(x.l500.t), 1], ['500 mb height (m)', x => x.l500.z, 0], ['Precipitable water (in)', x => x.pw_in, 2], ['MUCAPE (J/kg)', x => x.mucape, 0],
         ['0–6 km shear (kt)', x => x.shear_0_6, 0]];
       const an = {}; Object.keys(s.verify).forEach(m => { try { const a = analyze(s.verify[m].prof); if (a.n >= 5) an[m] = a; } catch (e) { } }); const ms = Object.keys(SND_TRY).filter(m => an[m]);
       $('sVerify').innerHTML = `<tr><th>Level</th><th>Balloon</th>${ms.map(m => `<th style="color:${MCOL[m]}">${m}</th>`).join('')}</tr>` + rows.map(([n, fn, d]) => {
         const o = (() => { try { const v = fn(ob); return v == null || !isFinite(v) ? null : v; } catch (e) { return null; } })(); return `<tr><td style="text-align:left">${n}</td><td>${o == null ? '–' : o.toFixed(d)}</td>` + ms.map(m => { let v = null; try { v = fn(an[m]); if (v != null && !isFinite(v)) v = null; } catch (e) { }
-          if (v == null || o == null) return '<td>–</td>'; const e = v - o, big = Math.abs(e) >= (d === 0 && n.includes('height') ? 20 : d === 0 ? 300 : d === 2 ? 0.15 : 2);
+          if (v == null || o == null) return '<td>–</td>'; const e = v - o, big = Math.abs(e) >= (d === 0 && n.includes('height') ? 20 : d === 0 ? 300 : d === 2 ? 0.15 : (isF ? 3.6 : 2));
           return `<td>${v.toFixed(d)} <span class="${e > 0 ? 'pos' : 'neg'}" style="font-size:11px${big ? ';font-weight:700' : ''}">(${e > 0 ? '+' : ''}${e.toFixed(d)})</span></td>`; }).join('') + '</tr>'; }).join('');
     } else $('sVerify').innerHTML = '<tr><td class="muted">No balloon comparison available right now.</td></tr>';
   }
@@ -1334,6 +1405,7 @@ STAMPS.slice().reverse().forEach(o => pick.add(new Option(o.label, o.stamp)));
 const view = document.getElementById('view');
 const show = () => document.getElementById('skewt').src = `charts/skewt_${view.value}${pick.value}.png?v=${Date.now()}`;
 pick.onchange = show; view.onchange = show; if (STAMPS.length) show();
+if (isF) document.getElementById('skewt').insertAdjacentHTML('afterend', '<div class="muted" style="font-size:12px;margin-top:4px">This chart image is drawn in °C (32°F = 0°C). The tables and charts below follow your °F setting.</div>');
 
 // ---- pair balloon vs HRRR at Topeka
 const byTime = {};
@@ -1343,7 +1415,7 @@ SUMMARY.forEach(r => { const k = r.valid_utc; byTime[k] = byTime[k] || {label: r
   else if (r.source === 'HRRR' && r.point === 'Olathe' && Number(r.fxx) === 0) byTime[k].ho = r; });
 const times = Object.keys(byTime).sort();
 const pairs = times.map(t => byTime[t]).filter(x => x.obs && x.hk);
-const vars = [['t850_c','850 mb temp','°C',1],['td850_c','850 mb dew pt','°C',1],['t500_c','500 mb temp','°C',1],
+const vars = [['t850_c','850 mb temp',UT,1],['td850_c','850 mb dew pt',UT,1],['t500_c','500 mb temp',UT,1],
               ['z500_m','500 mb height','m',0],['precipitable_water_in','Precip. water','in',2],
               ['wspd250_kt','250 mb wind','kt',0],['freezing_level_m_agl','Freezing level','m',0]];
 const mean = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : NaN;
@@ -1357,9 +1429,9 @@ document.getElementById('bias').innerHTML = rows + `<tr><td colspan="4" class="m
 
 new Chart(document.getElementById('errChart'), {type:'line',
   data:{labels:pairs.map(p=>p.label), datasets:[
-    {label:'850 mb temp error (°C)', data:pairs.map(p=>p.hk.t850_c-p.obs.t850_c), borderColor:css('--hrrr'), tension:.3},
-    {label:'500 mb temp error (°C)', data:pairs.map(p=>p.hk.t500_c-p.obs.t500_c), borderColor:css('--ola'), tension:.3},
-    {label:'850 mb dew pt error (°C)', data:pairs.map(p=>p.hk.td850_c-p.obs.td850_c), borderColor:'#74c0fc', tension:.3}]},
+    {label:`850 mb temp error (${UT})`, data:pairs.map(p=>p.hk.t850_c-p.obs.t850_c), borderColor:css('--hrrr'), tension:.3},
+    {label:`500 mb temp error (${UT})`, data:pairs.map(p=>p.hk.t500_c-p.obs.t500_c), borderColor:css('--ola'), tension:.3},
+    {label:`850 mb dew pt error (${UT})`, data:pairs.map(p=>p.hk.td850_c-p.obs.td850_c), borderColor:'#74c0fc', tension:.3}]},
   options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}}, scales:{y:{grid:{color:c=>c.tick.value===0?'#8ea0b4':'#263445'}}}}});
 
 new Chart(document.getElementById('upperChart'), {type:'line',
@@ -1368,7 +1440,7 @@ new Chart(document.getElementById('upperChart'), {type:'line',
     {label:'850 HRRR', data:times.map(t=>byTime[t].hk?.t850_c ?? null), borderColor:css('--hrrr'), borderDash:[6,4], tension:.3},
     {label:'500 balloon', data:times.map(t=>byTime[t].obs?.t500_c ?? null), borderColor:'#e64980', tension:.3},
     {label:'500 HRRR', data:times.map(t=>byTime[t].hk?.t500_c ?? null), borderColor:'#ffd43b', borderDash:[6,4], tension:.3}]},
-  options:{maintainAspectRatio:false, spanGaps:true, plugins:{legend:{position:'bottom'}}, scales:{y:{title:{display:true,text:'°C'}}}}});
+  options:{maintainAspectRatio:false, spanGaps:true, plugins:{legend:{position:'bottom'}}, scales:{y:{title:{display:true,text:`${UT}`}}}}});
 
 const sf = SFC_H;
 new Chart(document.getElementById('sfcChart'), {type:'line',
@@ -1383,7 +1455,7 @@ new Chart(document.getElementById('sfcChart'), {type:'line',
 // ---- accuracy by lead time
 const obsBy = {}; SUMMARY.filter(r => r.source === 'observed').forEach(r => obsBy[r.valid_utc] = r);
 const leads = [...new Set(SUMMARY.filter(r => r.source === 'HRRR' && r.point === 'KTOP').map(r => Number(r.fxx)))].sort((a,b)=>a-b);
-const leadVars = [['t850_c','850 T','°C',1],['td850_c','850 Td','°C',1],['t500_c','500 T','°C',1],
+const leadVars = [['t850_c','850 T',UT,1],['td850_c','850 Td',UT,1],['t500_c','500 T',UT,1],
                   ['z500_m','500 hgt','m',0],['precipitable_water_in','PW','in',2],['wspd250_kt','250 wind','kt',0]];
 const leadStats = leads.map(L => {
   const rs = SUMMARY.filter(r => r.source === 'HRRR' && r.point === 'KTOP' && Number(r.fxx) === L && obsBy[r.valid_utc]);
@@ -1395,9 +1467,9 @@ document.getElementById('lead').innerHTML = '<tr><th>Lead</th><th>n</th>' + lead
   leadStats.map(o => `<tr><td>${o.lead} h</td><td>${o.n}</td>` + leadVars.map(([k,,,d]) => `<td title="avg bias ${f(o[k+'_bias'],d)}">${f(o[k],d)}</td>`).join('') + '</tr>').join('');
 new Chart(document.getElementById('leadChart'), {type:'line',
   data:{labels:leadStats.map(o => o.lead + ' h'), datasets:[
-    {label:'850 T miss (°C)', data:leadStats.map(o=>o.t850_c), borderColor:css('--hrrr'), tension:.3},
-    {label:'850 Td miss (°C)', data:leadStats.map(o=>o.td850_c), borderColor:'#74c0fc', tension:.3},
-    {label:'500 T miss (°C)', data:leadStats.map(o=>o.t500_c), borderColor:css('--ola'), tension:.3},
+    {label:`850 T miss (${UT})`, data:leadStats.map(o=>o.t850_c), borderColor:css('--hrrr'), tension:.3},
+    {label:`850 Td miss (${UT})`, data:leadStats.map(o=>o.td850_c), borderColor:'#74c0fc', tension:.3},
+    {label:`500 T miss (${UT})`, data:leadStats.map(o=>o.t500_c), borderColor:css('--ola'), tension:.3},
     {label:'500 hgt miss (dam)', data:leadStats.map(o=>o.z500_m/10), borderColor:css('--good'), borderDash:[6,4], tension:.3}]},
   options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}}, scales:{y:{beginAtZero:true}, x:{title:{display:true,text:'Hours before balloon launch'}}}}});
 
@@ -1480,7 +1552,7 @@ new Chart(document.getElementById('leadChart'), {type:'line',
   const allLeads = [...new Set(upLeads.concat(SURFVER.map(r => r.fxx)))].sort((a,b)=>a-b);
   const sel = document.getElementById('sbLead');
   allLeads.forEach(L => sel.add(new Option(L + ' h', L)));
-  const upV = [['t850_c','850 T','°C',1],['td850_c','850 Td','°C',1],['t500_c','500 T','°C',1],['z500_m','500 hgt','m',0],['precipitable_water_in','PW','in',2]];
+  const upV = [['t850_c','850 T',UT,1],['td850_c','850 Td',UT,1],['t500_c','500 T',UT,1],['z500_m','500 hgt','m',0],['precipitable_water_in','PW','in',2]];
   const sfV = [['temp_f','2 m temp','°F',1],['dewpoint_f','2 m dew pt','°F',1],['wind_mph','10 m wind','mph',1],['mslp_hpa','MSLP','mb',1]];
   const up = (mn, L, k) => { const e = SUMMARY.filter(r => r.source === mn && r.point === 'KTOP' && Number(r.fxx) === L && obsBy[r.valid_utc])
       .map(r => r[k] - obsBy[r.valid_utc][k]).filter(v => v !== null && !Number.isNaN(v)); return {mae: mean(e.map(Math.abs)), n: e.length}; };
@@ -1506,7 +1578,7 @@ new Chart(document.getElementById('leadChart'), {type:'line',
       borderColor: MODELS[mn], backgroundColor: MODELS[mn], tension:.3, spanGaps:true}))},
     options:{maintainAspectRatio:false, plugins:{legend:{position:'bottom'}, title:{display:true, text:title, color:'#8ea0b4'}},
       scales:{y:{beginAtZero:true}, x:{title:{display:true,text:'Lead time'}}}}});
-  line('sb850', '850 mb temp miss vs. balloon (°C)', (mn, L) => up(mn, L, 't850_c'));
+  line('sb850', `850 mb temp miss vs. balloon (${UT})`, (mn, L) => up(mn, L, 't850_c'));
   line('sbT2', '2 m temp miss vs. airports (°F)', (mn, L) => sf_(mn, L, 'temp_f'));
 })();
 
@@ -1518,7 +1590,7 @@ new Chart(document.getElementById('leadChart'), {type:'line',
       return (ma === 'HRRR' ? 0 : 1) - (mb === 'HRRR' ? 0 : 1) || ma.localeCompare(mb) || la - lb; });
   opts.forEach(o => { const [mn, L] = o.split('|'); sel.add(new Option(`${mn} ${L} h` + (L === '0' ? ' (analysis)' : ' forecast'), o)); });
   const cols = [['label','Time'],['mlcape','MLCAPE',0,[250,1000]],['mucape','MUCAPE',0,[500,2000]],['mlcin','MLCIN',0],
-    ['lr_700_500','700–500 LR',1,[7,8]],['lr_0_3km','0–3 km LR',1,[7.5,8.5]],['shear_0_1km','0–1 shear (kt)',0,[15,25]],
+    ['lr_700_500',`700–500 LR (${UL})`,1,[cL(7),cL(8)]],['lr_0_3km',`0–3 km LR (${UL})`,1,[cL(7.5),cL(8.5)]],['shear_0_1km','0–1 shear (kt)',0,[15,25]],
     ['shear_0_6km','0–6 shear (kt)',0,[35,50]],['srh_0_1km','0–1 SRH',0,[100,200]],['srh_0_3km','0–3 SRH',0,[150,300]],
     ['bunkers','Bunkers RM'],['ml_lcl_m','ML LCL (m)',0],['stp','STP',1,[0.5,1]],['scp','SCP',1,[1,4]]];
   const shade = (v, t) => !t || v === null || Number.isNaN(v) ? '' : v >= t[1] ? ' style="background:#5c1f24"' : v >= t[0] ? ' style="background:#4a3f12"' : '';
@@ -1547,7 +1619,7 @@ new Chart(document.getElementById('leadChart'), {type:'line',
     return `<span style="color:${c};font-weight:700">${v}</span>`; };
   const cols = [['label','Time'],['ptype_sounding','Sounding precip type'],['obs','KOJC observed'],['saturated_layer','Moist layer?'],
     ['warm_area_aloft','Warm aloft (J/kg)',0],['refreeze_area','Refreeze (J/kg)',0],['sfc_warm_area','Sfc warm (J/kg)',0],
-    ['wbz_ft','Wet-bulb 0 (ft)',0],['max_tw_aloft_c','Max Tw aloft (°C)',1],['max_temp_aloft_c','Max T aloft (°C)',1],
+    ['wbz_ft','Wet-bulb 0 (ft)',0],['max_tw_aloft_c',`Max Tw aloft (${UT})`,1],['max_temp_aloft_c',`Max T aloft (${UT})`,1],
     ['dgz_depth_m','DGZ depth (m)',0],['dgz_rh','DGZ RH (%)',0],['kuchera_ratio','Kuchera ratio',1]];
   const render = () => {
     const [src, L] = sel.value === 'observed' ? ['observed', null] : sel.value.split('|');
@@ -1568,8 +1640,8 @@ new Chart(document.getElementById('leadChart'), {type:'line',
 
 // ---- all soundings table
 const cols = [['label','Time'],['source','Source'],['fxx','Lead (h)',0],['point','Where'],['sbcape_jkg','SBCAPE',0],['precipitable_water_in','PW (in)',2],
-  ['freezing_level_m_agl','Frz lvl (m)',0],['max_temp_aloft_c','Max T aloft (°C)',1],['t850_c','850 T',1],['td850_c','850 Td',1],
-  ['t500_c','500 T',1],['z500_m','500 hgt (m)',0],['shear_0_6km_kt','0–6 shear (kt)',0]];
+  ['freezing_level_m_agl','Frz lvl (m)',0],['max_temp_aloft_c',`Max T aloft (${UT})`,1],['t850_c',`850 T (${UT})`,1],['td850_c',`850 Td (${UT})`,1],
+  ['t500_c',`500 T (${UT})`,1],['z500_m','500 hgt (m)',0],['shear_0_6km_kt','0–6 shear (kt)',0]];
 const all = SUMMARY.slice().sort((a,b)=> b.valid_utc.localeCompare(a.valid_utc) || b.source.localeCompare(a.source) || (Number(a.fxx)||0)-(Number(b.fxx)||0) || a.point.localeCompare(b.point));
 document.getElementById('all').innerHTML = '<tr>' + cols.map(c=>`<th>${c[1]}</th>`).join('') + '</tr>' +
   all.map(r => '<tr>' + cols.map(([k,,d]) => `<td>${typeof r[k]==='number' ? f(r[k], d ?? 0) : (r[k] === 'observed' ? 'Balloon' : (r[k] ?? '–'))}</td>`).join('') + '</tr>').join('');
