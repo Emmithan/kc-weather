@@ -479,6 +479,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Morning commute (Olathe &amp; Gardner)</h2><div id="scKC"><div class="muted">Checking morning-commute weather…</div></div></section>
 
+<section class="card c12"><h2>Air quality, UV &amp; pollen (Olathe)</h2><div id="aqKC"></div></section>
+
 <section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
 
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
@@ -981,6 +983,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>How sure are we? (${p.name})</h2><div id="uCf"><div class="muted">Checking how much the models agree…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Best time to… (${p.name})</h2><div id="uPl"><div class="muted">Finding the best times this week…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Morning commute (${p.name})</h2><div id="uSc"><div class="muted">Checking morning-commute weather…</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Air quality, UV &amp; pollen (${p.name})</h2><div id="uAq"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
@@ -2153,6 +2156,87 @@ const alertUnits = t => !isF || !t ? t : t
         Levels: Minimal = no weather trouble, Low = minor (cold or a dusting), Moderate = slick spots or fog, High = snow-covered or icy roads, Extreme = heavy snow, significant ice or dangerous cold.</div>`;
   }
 
+  // ---------- Air quality, UV and pollen ----------
+  // AQI: Open-Meteo air-quality API (CAMS model, US AQI). UV: Open-Meteo weather forecast (clouds included).
+  // Pollen: no free US pollen forecast exists, so the Olathe page shows a labelled seasonal estimate for the KC area.
+  const AQI_CAT = [[50, 'Good', '#00e400', 'Air quality is fine for everyone.'], [100, 'Moderate', '#ffd43b', 'Unusually sensitive people may want to take it easier outdoors.'],
+    [150, 'Unhealthy for sensitive groups', '#ff7e00', 'People with asthma, heart or lung conditions, kids and older adults should limit long outdoor exertion.'],
+    [200, 'Unhealthy', '#ff3b3b', 'Everyone should cut back on long or heavy outdoor exertion.'], [300, 'Very unhealthy', '#b04fd1', 'Avoid long outdoor exertion; sensitive groups should stay indoors.'],
+    [9999, 'Hazardous', '#a0244a', 'Stay indoors and keep activity low.']];
+  const aqiCat = v => AQI_CAT.find(c => v <= c[0]) || AQI_CAT[AQI_CAT.length - 1];
+  const UV_CAT = [[2, 'Low', '#51cf66'], [5, 'Moderate', '#ffd43b'], [7, 'High', '#ff922b'], [10, 'Very high', '#ff6b6b'], [99, 'Extreme', '#b04fd1']];
+  const uvCat = v => UV_CAT.find(c => v <= c[0] + 0.49) || UV_CAT[UV_CAT.length - 1];
+  const POLL = {aqi_ozone: 'ozone', aqi_pm2_5: 'fine particles (PM2.5)', aqi_pm10: 'coarse particles (PM10)', aqi_nitrogen_dioxide: 'nitrogen dioxide'};
+  // typical Kansas City pollen seasons by day of year: [start, peak start, peak end, end]
+  const KC_POLLEN = [['🌳 Trees', [35, 70, 115, 150]], ['🌾 Grass', [120, 145, 185, 260]], ['🌼 Ragweed', [220, 245, 265, 300]]];
+  const LV = [['None', '#495057'], ['Low', '#51cf66'], ['Moderate', '#ffd43b'], ['High', '#ff922b'], ['Very high', '#ff6b6b']];
+  async function airData(lat, lon) {
+    const ck = `tw_air_${(+lat).toFixed(2)},${(+lon).toFixed(2)}`, c = LS(ck);
+    if (c && Date.now() - c.t < 30 * 60e3) return c.d;
+    const [aq, wx] = await Promise.all([
+      tfetch(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&hourly=us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide&timezone=GMT&forecast_days=5`).then(r => r.ok ? r.json() : null).catch(() => null),
+      tfetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=uv_index,precipitation,wind_speed_10m,temperature_2m&daily=uv_index_max&wind_speed_unit=mph&precipitation_unit=inch&temperature_unit=fahrenheit&timezone=GMT&forecast_days=6`).then(r => r.ok ? r.json() : null).catch(() => null)]);
+    if (!aq && !wx) throw new Error('the air-quality service did not answer');
+    const d = {aq: aq && aq.hourly, wx: wx && wx.hourly}; LS(ck, {t: Date.now(), d}); return d;
+  }
+  async function airWidget(box, opt) {
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Loading air quality and UV…</div>';
+    let D; try { D = await airData(opt.lat, opt.lon); } catch (e) { box.innerHTML = `<div class="muted">Couldn't load air quality (${esc(e.message)}).</div>`; return; }
+    const tz = opt.tz, dkey = ms => new Date(ms).toLocaleDateString('en-CA', {timeZone: tz}), hr = ms => +new Date(ms).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24;
+    const T = ms => new Date(ms).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'}), dl = k => new Date(k + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'});
+    const now = Date.now(), today = dkey(now);
+    // ----- AQI
+    let aqHtml = '<div class="muted">Air-quality forecast unavailable right now.</div>', aqDays = [];
+    if (D.aq && D.aq.time) {
+      const pts = D.aq.time.map((t, i) => ({ms: Date.parse(t + 'Z'), v: D.aq.us_aqi[i], subs: Object.keys(POLL).map(k => [k, (D.aq['us_' + k] || [])[i]])})).filter(p => p.v != null);
+      const cur = pts.filter(p => p.ms <= now).pop() || pts[0];
+      const by = {}; pts.forEach(p => { const k = dkey(p.ms); if (!by[k] || p.v > by[k].v) by[k] = p; }); aqDays = Object.keys(by).filter(k => k >= today).sort().slice(0, 5).map(k => [k, by[k]]);
+      if (cur) { const c = aqiCat(cur.v), main = cur.subs.filter(s => s[1] != null).sort((a, b) => b[1] - a[1])[0];
+        aqHtml = `<div style="display:flex;gap:14px;align-items:center"><div style="width:76px;height:76px;border-radius:50%;border:6px solid ${c[2]};display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700">${Math.round(cur.v)}</div>
+          <div><div style="font-size:18px;font-weight:700;color:${c[2]}">${c[1]}</div><div style="font-size:14px">${c[3]}</div>
+          ${main && cur.v > 50 ? `<div class="muted" style="font-size:12px;margin-top:2px">Main pollutant: ${POLL[main[0]]}</div>` : ''}</div></div>
+          <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">${aqDays.map(([k, p]) => { const cc = aqiCat(p.v); return `<div class="stat" style="padding:6px 10px;text-align:center;min-width:64px"><div class="muted" style="font-size:12px">${k === today ? 'Today' : dl(k)}</div><div style="font-weight:700;color:${cc[2]}">${Math.round(p.v)}</div></div>`; }).join('')}</div>
+          <div class="muted" style="font-size:12px;margin-top:6px">Daily worst AQI from a computer model (~45 km detail). Official readings: <a href="https://www.airnow.gov/?city=${encodeURIComponent(opt.name)}" target="_blank" rel="noopener" style="color:#74c0fc">AirNow</a>.</div>`; } }
+    // ----- UV
+    let uvHtml = '<div class="muted">UV forecast unavailable right now.</div>';
+    if (D.wx && D.wx.time) {
+      const pts = D.wx.time.map((t, i) => ({ms: Date.parse(t + 'Z'), uv: D.wx.uv_index[i], p: (D.wx.precipitation || [])[i] || 0, w: (D.wx.wind_speed_10m || [])[i], t: (D.wx.temperature_2m || [])[i]})).filter(p => p.uv != null);
+      const days = {}; pts.forEach(p => { (days[dkey(p.ms)] = days[dkey(p.ms)] || []).push(p); });
+      const dk = Object.keys(days).filter(k => k >= today).sort().slice(0, 5);
+      // once today's sun is basically done, look ahead to tomorrow
+      const rest = (days[today] || []).filter(p => p.ms >= now - 3600e3), useTom = !rest.some(p => p.uv >= 1) && dk.length > 1;
+      const dayK = useTom ? dk[1] : today, td = days[dayK] || [], when = useTom ? 'tomorrow' : 'today';
+      const peak = td.length ? td.reduce((a, p) => p.uv > a.uv ? p : a, td[0]) : null, sun = td.filter(p => p.uv >= 3);
+      if (peak) { const c = uvCat(peak.uv);
+        uvHtml = `<div style="display:flex;gap:14px;align-items:center"><div style="width:76px;height:76px;border-radius:50%;border:6px solid ${c[2]};display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700">${Math.round(peak.uv)}</div>
+          <div><div style="font-size:18px;font-weight:700;color:${c[2]}">${c[1]} UV ${when}</div>
+          <div style="font-size:14px">${peak.uv < 2.5 ? `No sun protection needed ${when}.` : `Peaks around ${T(peak.ms)}. ${sun.length ? `Sunscreen and shade from about ${T(sun[0].ms)} to ${T(sun[sun.length - 1].ms + 3600e3)}.` : ''}`}
+          ${peak.uv >= 8 ? ' Unprotected skin can burn in 15 minutes or less.' : peak.uv >= 6 ? ' Unprotected skin can burn in about 20–30 minutes.' : ''}</div></div></div>
+          <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">${dk.map(k => { const m = Math.max(...days[k].map(p => p.uv)), cc = uvCat(m); return `<div class="stat" style="padding:6px 10px;text-align:center;min-width:64px"><div class="muted" style="font-size:12px">${k === today ? 'Today' : dl(k)}</div><div style="font-weight:700;color:${cc[2]}">${Math.round(m)}</div></div>`; }).join('')}</div>
+          <div class="muted" style="font-size:12px;margin-top:6px">Daily peak UV index, with clouds taken into account.</div>`; }
+      // ----- pollen (Olathe page only): typical KC seasons, nudged by each day's weather
+      if (opt.kcPollen) {
+        const doy = k => Math.floor((new Date(k + 'T12:00:00Z') - new Date(k.slice(0, 4) + '-01-01T00:00:00Z')) / 864e5) + 1;
+        const base = (d, s) => d < s[0] || d > s[3] ? 0 : d < s[1] ? 1 + 2 * (d - s[0]) / (s[1] - s[0]) : d <= s[2] ? 3 : 3 - 2 * (d - s[2]) / (s[3] - s[2]);
+        const rows = dk.map(k => { const ps = days[k], rain = ps.reduce((a, p) => a + p.p, 0), wind = Math.max(...ps.map(p => p.w ?? 0)), tmax = Math.max(...ps.map(p => p.t ?? 50)), tmin = Math.min(...ps.map(p => p.t ?? 50));
+          const adj = (rain >= 0.25 ? -1.2 : rain >= 0.05 ? -0.6 : 0) + (rain < 0.02 && wind >= 15 ? 0.6 : 0) + (tmax >= 70 && rain < 0.02 ? 0.3 : 0) - (tmax < 45 ? 1 : 0);
+          return [k, KC_POLLEN.map(([n, s]) => { let b = base(doy(k), s); if (n.includes('Ragweed') && tmin <= 28 && doy(k) > 270) b = 0; return b > 0 ? Math.max(0, Math.min(4, Math.round(b + adj))) : 0; })]; });
+        const inSeason = rows.some(r => r[1].some(v => v > 0));
+        uvHtml += `<h2 style="margin-top:18px">Pollen (estimate)</h2>
+          ${inSeason ? `<div style="overflow-x:auto"><table style="width:auto"><tr><th></th>${rows.map(r => `<th style="text-align:center">${r[0] === today ? 'Today' : dl(r[0])}</th>`).join('')}</tr>
+            ${KC_POLLEN.map(([n], j) => `<tr><td>${n}</td>${rows.map(r => `<td style="text-align:center;color:${LV[r[1][j]][1]};font-weight:700">${LV[r[1][j]][0]}</td>`).join('')}</tr>`).join('')}</table></div>`
+            : '<div class="stat">🌨️ Pollen season is over for now around Kansas City. Trees usually start up again in February.</div>'}
+          <div class="muted" style="font-size:12px;margin-top:6px">There's no free pollen forecast for the US, so this is an estimate from Kansas City's typical tree, grass and ragweed seasons, nudged by each day's weather (rain washes pollen out; dry, windy, warm days spread more). Measured counts: <a href="https://www.aaaai.org/tools-for-the-public/allergy-pollen-count" target="_blank" rel="noopener" style="color:#74c0fc">National Allergy Bureau</a>.</div>`;
+      } else uvHtml += `<div class="muted" style="font-size:12px;margin-top:14px">🌼 Pollen: there's no free pollen forecast covering the US, and typical seasons vary too much by region to guess here. Measured counts: <a href="https://www.aaaai.org/tools-for-the-public/allergy-pollen-count" target="_blank" rel="noopener" style="color:#74c0fc">National Allergy Bureau</a>.</div>`;
+    }
+    box.innerHTML = `<div class="acgrid" style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div><h2>Air quality</h2>${aqHtml}</div><div><h2>UV index</h2>${uvHtml}</div></div>
+      <div class="muted" style="font-size:12px;margin-top:10px">Data: <a href="https://open-meteo.com/" target="_blank" rel="noopener" style="color:#74c0fc">Open-Meteo</a> (air quality from Copernicus CAMS).</div>`;
+  }
+  (() => { const box = document.getElementById('aqKC'); if (!box) return;
+    const go = () => airWidget(box, {lat: 38.8814, lon: -94.8191, tz: 'America/Chicago', name: 'Olathe, KS', kcPollen: true});
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '600px'}); io.observe(box); } else go(); })();
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
@@ -2183,6 +2267,7 @@ const alertUnits = t => !isF || !t ? t : t
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
+      airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
       radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
         .catch(e => { const b = $('uRd'); if (b) b.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
       if (d.now) runAccuracy(p, d, force, gen); else twCity(p, d, null);
