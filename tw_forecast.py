@@ -11,7 +11,11 @@ dashboard can score Timberwolf against the NWS.
 
 Highs are 7 AM-7 PM; lows are the overnight low after that day (6 PM-9 AM), like the NWS uses.
 
-Writes data/tw_forecasts.csv: issued, target, kind (high/low), lead (days), tw, nws, obs.
+It also saves each model's own (uncorrected) forecast high and low, for the model leaderboard, and the
+first time it runs it fills in the past month from the Open-Meteo forecast archive (marked src=backfill;
+the NWS can't be backfilled, so it only appears from the first recorded day on).
+
+Writes data/tw_forecasts.csv: issued, target, kind (high/low), lead (days), tw, nws, hrrr, gfs, ecmwf, obs, src.
 
 Usage:
   python tw_forecast.py            # record (if due) and score
@@ -99,6 +103,18 @@ def accuracy(obs: pd.Series) -> dict:
     return stats
 
 
+def archive(days: int) -> dict:
+    """Each model's forecasts from ~1 day before each hour (previous_day1), hourly deg F, for the last `days` days."""
+    out = {}
+    for mn, ids in MODEL_TRY.items():
+        j = _model_json("https://previous-runs-api.open-meteo.com/v1/forecast", ids, {
+            "latitude": LAT, "longitude": LON, "past_days": days, "forecast_days": 1, "timezone": "GMT",
+            "temperature_unit": "fahrenheit", "hourly": "temperature_2m_previous_day1"})
+        if j:
+            out[mn] = pd.Series(j["hourly"]["temperature_2m_previous_day1"], index=pd.to_datetime(j["hourly"]["time"], utc=True), dtype=float)
+    return out
+
+
 def forecasts() -> dict:
     out = {}
     for mn, ids in MODEL_TRY.items():
@@ -181,6 +197,7 @@ def record(df: pd.DataFrame, force: bool) -> pd.DataFrame:
         log.warning("Timberwolf: no model forecasts")
         return df
     tw = hi_lo(blend(fc, stats, pd.Timestamp.now(tz="UTC")))
+    raw = {mn: hi_lo(ser[ser.index >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=1)]) for mn, ser in fc.items()}
     try:
         nws = nws_hi_lo()
     except Exception as exc:
@@ -197,11 +214,56 @@ def record(df: pd.DataFrame, force: bool) -> pd.DataFrame:
                 continue
             if (d, kind) in tw:
                 rows.append({"issued": today, "target": d, "kind": kind, "lead": lead,
-                             "tw": tw[(d, kind)], "nws": nws.get((d, kind)), "obs": None})
+                             "tw": tw[(d, kind)], "nws": nws.get((d, kind)), "obs": None, "src": "recorded",
+                             **{mn.lower(): raw.get(mn, {}).get((d, kind)) for mn in MODEL_TRY}})
     df = df[df["issued"] != today] if len(df) else df
     df = pd.concat([df, pd.DataFrame(rows)], ignore_index=True)
     log.info("Timberwolf: recorded %d forecasts for Olathe (weights from %s)", len(rows),
              ", ".join(f"{m} {s.get('t1', {}).get('mae', float('nan')):.1f}F" for m, s in stats.items()))
+    return df
+
+
+def backfill(df: pd.DataFrame, days: int = 32) -> pd.DataFrame:
+    """One-time: day-ahead highs/lows for each model and the Timberwolf blend over the past month."""
+    if len(df) and (df["src"] == "backfill").any():
+        return df
+    obs = kojc_obs(days + 9)
+    arc = archive(days + 8)
+    if not arc:
+        return df
+    real = hi_lo(obs)
+    first_rec = df.loc[df["src"] == "recorded", "target"].min() if len(df) and (df["src"] == "recorded").any() else "9999"
+    frame = pd.DataFrame(arc)
+    now = pd.Timestamp.now(tz="UTC")
+    raw = {mn: hi_lo(ser) for mn, ser in arc.items()}
+    rows = []
+    for (d, kind), o in sorted(real.items()):
+        if d >= first_rec:
+            continue
+        day0 = pd.Timestamp(d, tz=CT)
+        # Timberwolf as it would have been built: weights from the 7 days before this day only
+        hist = frame[(frame.index < day0) & (frame.index >= day0 - pd.Timedelta(days=7))]
+        stats = {}
+        for mn in frame.columns:
+            e = (hist[mn] - obs.reindex(hist.index)).dropna()
+            if len(e):
+                stats[mn] = {"t1": {"n": int(len(e)), "bias": float(e.mean()), "mae": float(e.abs().mean())}}
+        win = frame[(frame.index >= day0) & (frame.index <= day0 + pd.Timedelta(hours=33))]
+        blended = {}
+        for ts, row in win.iterrows():
+            avail = [m for m in row.index if pd.notna(row[m])]
+            if avail:
+                w = weights(stats, avail, "t1")
+                blended[ts] = sum(w[m] * (row[m] - shrink((stats.get(m) or {}).get("t1"))) for m in avail)
+        twv = hi_lo(pd.Series(blended, dtype=float).sort_index()).get((d, kind))
+        mods = {mn.lower(): raw.get(mn, {}).get((d, kind)) for mn in MODEL_TRY}
+        if not any(v is not None for v in mods.values()):
+            continue
+        rows.append({"issued": (day0 - pd.Timedelta(days=1)).date().isoformat(), "target": d, "kind": kind, "lead": 1,
+                     "tw": twv, "nws": None, "obs": o, "src": "backfill", **mods})
+    if rows:
+        log.info("Timberwolf: backfilled %d day-ahead highs/lows from the forecast archive", len(rows))
+        df = pd.concat([df, pd.DataFrame(rows)], ignore_index=True)
     return df
 
 
@@ -233,14 +295,21 @@ def main(argv=None):
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    cols = ["issued", "target", "kind", "lead", "tw", "nws", "obs"]
+    cols = ["issued", "target", "kind", "lead", "tw", "nws", "hrrr", "gfs", "ecmwf", "obs", "src"]
     df = pd.read_csv(args.out) if args.out.exists() else pd.DataFrame(columns=cols)
+    for c in cols:
+        if c not in df.columns:
+            df[c] = "recorded" if c == "src" else None
     try:
         df = record(df, args.force)
     except Exception as exc:
         log.warning("Timberwolf: recording failed: %s", exc)
+    try:
+        df = backfill(df)
+    except Exception as exc:
+        log.warning("Timberwolf: backfill failed (will retry next run): %s", exc)
     df = score(df)
-    df = df[cols].sort_values(["issued", "target", "kind"]).tail(3000)
+    df = df[cols].sort_values(["issued", "target", "kind"]).tail(4000)
     df.to_csv(args.out, index=False)
     scored = df.dropna(subset=["obs", "tw", "nws"])
     if len(scored):

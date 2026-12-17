@@ -444,6 +444,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>How sure are we? (Olathe)</h2><div id="cfKC"><div class="muted">Checking how much the models agree…</div></div></section>
 
+<section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
+
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
 <div class="simbar"><span class="muted">Model</span> <span id="simModels"></span></div>
 <div class="simbar"><span class="muted">Map</span> <span id="simLayers"></span></div>
@@ -941,6 +943,7 @@ const alertUnits = t => !isF || !t ? t : t
         <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="uHrTable"></table></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Timberwolf forecast: ${p.name}</h2><div id="uTw"><div class="muted">Building the Timberwolf forecast…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>How sure are we? (${p.name})</h2><div id="uCf"><div class="muted">Checking how much the models agree…</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
         <div class="chart" style="height:280px"><canvas id="uModelChart"></canvas></div>
@@ -1618,10 +1621,119 @@ const alertUnits = t => !isF || !t ? t : t
         <div style="font-size:14px;line-height:1.45">${c.reasons.map(r => `<div>• ${esc(r)}</div>`).join('')}</div></div>`).join('')}</div>`;
   }
 
+  // ---------- Model leaderboard: who has been closest on the daily high and low ----------
+  const LB = {TW: ['Timberwolf', '#ffd43b'], HRRR: ['HRRR', '#ff9f1c'], GFS: ['GFS', '#51cf66'], ECMWF: ['ECMWF', '#b197fc'], NWS: ['NWS', '#74c0fc']};
+  const lbHiLo = (series, tz) => {     // series: [[ms, valueF]] -> {date: {high, low}} (7 AM-7 PM highs, 6 PM-9 AM overnight lows)
+    const parts = ms => { const s = new Date(ms).toLocaleString('en-CA', {timeZone: tz, hour12: false}); return {d: s.slice(0, 10), h: +s.slice(12, 14) % 24}; };
+    const by = {}; series.forEach(([ms, v]) => { if (v == null || !isFinite(v)) return; const q = parts(ms); (by[q.d] = by[q.d] || []).push([q.h, v]); });
+    const keys = Object.keys(by).sort(), out = {};
+    keys.forEach((k, i) => { const day = by[k].filter(([h]) => h >= 7 && h <= 19), night = by[k].filter(([h]) => h >= 18).concat((by[keys[i + 1]] || []).filter(([h]) => h <= 9));
+      out[k] = {high: day.length >= 8 ? Math.max(...day.map(x => x[1])) : null, low: night.length >= 10 ? Math.min(...night.map(x => x[1])) : null}; });
+    return out;
+  };
+  // rows: [{target, kind, obs, tw, nws, hrrr, gfs, ecmwf}] -> [{date, miss: {E: avg |err|}, err: {E: {high, low}}}]
+  function lbDays(rows) {
+    const by = {}; rows.forEach(r => { if (r.obs == null) return; const d = by[r.target] = by[r.target] || {date: r.target, err: {}};
+      [['TW', r.tw], ['HRRR', r.hrrr], ['GFS', r.gfs], ['ECMWF', r.ecmwf], ['NWS', r.nws]].forEach(([e, v]) => { if (v == null || !isFinite(v)) return;
+        (d.err[e] = d.err[e] || {})[r.kind] = Math.round(v) - Math.round(r.obs); }); });
+    return Object.values(by).sort((a, b) => a.date.localeCompare(b.date)).map(d => { d.miss = {};
+      Object.entries(d.err).forEach(([e, x]) => { const v = Object.values(x).map(Math.abs); d.miss[e] = v.reduce((a, b) => a + b, 0) / v.length; }); return d; })
+      .filter(d => Object.keys(d.miss).length >= 2);
+  }
+  function lbStand(days) {
+    const st = {};
+    days.forEach(d => { const es = Object.keys(d.miss), best = Math.min(...es.map(e => d.miss[e]));
+      es.forEach(e => { const s = st[e] = st[e] || {e, n: 0, sum: 0, wins: 0, nailed: 0, kinds: 0};
+        s.n++; s.sum += d.miss[e]; if (d.miss[e] <= best + 1e-9) s.wins++;
+        Object.values(d.err[e]).forEach(v => { s.kinds++; if (Math.abs(v) <= 2) s.nailed++; }); }); });
+    return Object.values(st).map(s => ({...s, avg: s.sum / s.n, pct: s.kinds ? 100 * s.nailed / s.kinds : 0}))
+      .sort((a, b) => (b.wins / b.n) - (a.wins / a.n) || a.avg - b.avg);
+  }
+  function lbStreaks(days) {
+    const out = [];
+    Object.keys(LB).forEach(e => {
+      const seq = days.filter(d => d.err[e] && d.err[e].high != null).map(d => d.err[e].high); if (seq.length < 3) return;
+      let nail = 0; for (let i = seq.length - 1; i >= 0 && Math.abs(seq[i]) <= 2; i--) nail++;
+      let cold = 0; for (let i = seq.length - 1; i >= 0 && seq[i] <= -2; i--) cold++;
+      let warm = 0; for (let i = seq.length - 1; i >= 0 && seq[i] >= 2; i--) warm++;
+      if (nail >= 3) out.push([nail + 0.5, `🔥 <b style="color:${LB[e][1]}">${LB[e][0]}</b> has nailed the high (within 2°) <b>${nail} days running</b>.`]);
+      if (cold >= 3) out.push([cold, `🧊 <b style="color:${LB[e][1]}">${LB[e][0]}</b>'s highs have been too cold <b>${cold} days straight</b>.`]);
+      if (warm >= 3) out.push([warm, `🌡️ <b style="color:${LB[e][1]}">${LB[e][0]}</b>'s highs have been too warm <b>${warm} days straight</b>.`]);
+    });
+    return out.sort((a, b) => b[0] - a[0]).slice(0, 3).map(x => x[1]);
+  }
+  function renderLeaderboard(box, allDays, opt) {
+    if (!box) return;
+    if (allDays.length < 2) { box.innerHTML = `<div class="muted">The leaderboard needs a couple of finished days of results. Check back tomorrow.</div>`; return; }
+    const lastD = allDays[allDays.length - 1].date, cut = n => { const t = new Date(lastD + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - n + 1); return t.toISOString().slice(0, 10); };
+    const periods = opt.weekOnly ? [['week', 'Last 7 days', 7]] : [['week', 'Last 7 days', 7], ['month', 'Last 30 days', 30], ['all', 'All time', 9999]];
+    let per = 'week';
+    const dl = k => new Date(k + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'});
+    const draw = () => {
+      const P = periods.find(p => p[0] === per), days = allDays.filter(d => d.date >= cut(P[2])), st = lbStand(days), wk = lbStand(allDays.filter(d => d.date >= cut(7)));
+      const top = wk.filter(s => s.n >= Math.min(4, allDays.filter(d => d.date >= cut(7)).length))[0], streaks = lbStreaks(allDays);
+      const name = e => `<b style="color:${LB[e][1]}">${LB[e][0]}</b>`;
+      const share = top ? `${LB[top.e][0]} is the Timberwolf Wx forecast of the week in ${opt.place}: closest on ${top.wins} of ${top.n} days, average miss ${top.avg.toFixed(1)}°F.` : '';
+      box.innerHTML = `<div class="muted" style="margin-bottom:10px">Who has been closest on the daily high and overnight low at ${esc(opt.station)}, judged a day ahead.
+          ${opt.note || ''}</div>
+        ${top ? `<div style="font-size:18px;margin-bottom:8px">🏆 Forecast of the week: ${name(top.e)} <span class="muted" style="font-size:14px">closest on ${top.wins} of ${top.n} days · average miss ${top.avg.toFixed(1)}°F</span></div>` : ''}
+        ${streaks.map(s => `<div style="margin-bottom:4px">${s}</div>`).join('')}
+        <div class="simbar" style="margin:12px 0 8px">${periods.map(p => `<button class="btn${p[0] === per ? ' on' : ''}" data-lb="${p[0]}">${p[1]}</button>`).join('')}
+          ${share ? '<button class="btn" data-share>📤 Share</button>' : ''}<span class="muted" data-shared style="font-size:13px"></span></div>
+        <div style="overflow-x:auto"><table><tr><th>#</th><th style="text-align:left">Forecast</th><th>Days closest</th><th>Average miss</th><th>Within 2°</th><th>Days scored</th></tr>
+          ${st.map((s, i) => `<tr><td>${['🥇', '🥈', '🥉'][i] || i + 1}</td><td style="text-align:left">${name(s.e)}</td><td>${s.wins} <span class="muted">(${Math.round(100 * s.wins / s.n)}%)</span></td>
+            <td>${s.avg.toFixed(1)}°F</td><td>${Math.round(s.pct)}%</td><td>${s.n}</td></tr>`).join('')}</table></div>
+        <div class="muted" style="font-size:12px;margin-top:6px">A day's score is the average miss on that day's high and overnight low. "Days closest" counts ties for everyone tied.${opt.nwsNote ? ' ' + opt.nwsNote : ''}</div>
+        <h2 style="margin-top:18px">Daily winners</h2>
+        <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px">${allDays.slice(-14).reverse().map(d => { const best = Math.min(...Object.values(d.miss)), w = Object.keys(d.miss).filter(e => d.miss[e] <= best + 1e-9);
+          return `<div class="stat" style="min-width:104px;text-align:center"><div style="font-size:12px" class="muted">${dl(d.date)}</div>
+            <div style="font-weight:700;margin-top:3px">${w.map(name).join(' / ')}</div><div class="muted" style="font-size:12px">missed by ${best.toFixed(1)}°</div></div>`; }).join('')}</div>`;
+      box.querySelectorAll('[data-lb]').forEach(b => b.onclick = () => { per = b.dataset.lb; draw(); });
+      const sb = box.querySelector('[data-share]');
+      if (sb) sb.onclick = async () => { const url = location.href.split('#')[0], txt = share;
+        try { if (navigator.share) { await navigator.share({title: 'Timberwolf Wx', text: txt, url}); return; }
+          await navigator.clipboard.writeText(`${txt} ${url}`); box.querySelector('[data-shared]').textContent = 'Copied! Paste it anywhere.'; }
+        catch (e) { box.querySelector('[data-shared]').textContent = txt; } };
+    };
+    draw();
+  }
+  // a city's week, from the 7 days of archived forecasts the accuracy check already downloads
+  function cityLbDays(acc, tz) {
+    if (!acc || !acc.models) return [];
+    const obs = Object.entries(acc.obs).map(([k, o]) => [Date.parse(k + ':00:00Z'), o.t * 9 / 5 + 32]), real = lbHiLo(obs, tz);
+    const ser = {}, now = Date.now();
+    for (const [mn, h] of Object.entries(acc.models)) { if (!TW_MODELS.includes(mn)) continue;
+      ser[mn] = h.time.map((t, i) => [Date.parse(t + 'Z'), (h.temperature_2m_previous_day1 || [])[i] == null ? null : h.temperature_2m_previous_day1[i] * 9 / 5 + 32]).filter(x => x[0] <= now); }
+    // Timberwolf as it would have been built each day (weights from earlier days only)
+    const obsBy = Object.fromEntries(obs), tws = [], dayOf = ms => new Date(ms).toLocaleDateString('en-CA', {timeZone: tz});
+    const allMs = [...new Set(Object.values(ser).flatMap(s => s.map(x => x[0])))].sort((a, b) => a - b);
+    allMs.forEach(ms => { const d = dayOf(ms), stats = {};
+      TW_MODELS.forEach(m => { if (!ser[m]) return; const e = ser[m].filter(([t, v]) => v != null && obsBy[t] != null && dayOf(t) < d && ms - t <= 7 * 864e5).map(([t, v]) => v - obsBy[t]);
+        if (e.length) stats[m] = {t1: {n: e.length, bias: e.reduce((a, b) => a + b, 0) / e.length, mae: e.reduce((a, b) => a + Math.abs(b), 0) / e.length}}; });
+      const vals = {}; TW_MODELS.forEach(m => { const x = (ser[m] || []).find(q => q[0] === ms); if (x && x[1] != null) vals[m] = x[1]; });
+      const av = Object.keys(vals); if (!av.length) return; const w = twWeights(stats, av, 't1');
+      tws.push([ms, av.reduce((a, m) => a + w[m] * (vals[m] - twShrink((stats[m] || {}).t1)), 0)]); });
+    const hl = {TW: lbHiLo(tws, tz)}; Object.entries(ser).forEach(([m, s]) => hl[m] = lbHiLo(s, tz));
+    const rows = [];
+    Object.entries(real).forEach(([d, o]) => ['high', 'low'].forEach(kind => { if (o[kind] == null) return;
+      rows.push({target: d, kind, obs: o[kind], tw: (hl.TW[d] || {})[kind], hrrr: (hl.HRRR && hl.HRRR[d] || {})[kind], gfs: (hl.GFS && hl.GFS[d] || {})[kind], ecmwf: (hl.ECMWF && hl.ECMWF[d] || {})[kind]}); }));
+    return lbDays(rows);
+  }
+  // Olathe page: the full saved record
+  (() => {
+    const box = document.getElementById('lbKC'); if (!box) return;
+    try { renderLeaderboard(box, lbDays((typeof TWREC !== 'undefined' ? TWREC : []).filter(r => +r.lead === 1)), {place: 'Olathe', station: 'the Olathe airport (KOJC)',
+      nwsNote: 'The NWS joins from the first day Timberwolf Wx started saving its forecast; earlier days were rebuilt from the model forecast archive.'}); }
+    catch (e) { box.innerHTML = `<div class="muted">Couldn't build the leaderboard (${esc(e.message)}).</div>`; }
+  })();
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
-  const twCity = (p, d, acc) => { try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf')}); }
+  const lbCity = (p, d, acc) => { try { if (acc) renderLeaderboard($('uLb'), cityLbDays(acc, d.tz), {place: p.name, station: d.now.station, weekOnly: true,
+      note: 'Rebuilt from the last week of archived model forecasts.'}); else { const b = $('uLb'); if (b) b.innerHTML = '<div class="muted">The leaderboard needs the accuracy check above.</div>'; } }
+    catch (e) { const b = $('uLb'); if (b) b.innerHTML = `<div class="muted">Couldn't build the leaderboard (${esc(e.message)}).</div>`; } };
+  const twCity = (p, d, acc) => { lbCity(p, d, acc); try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf')}); }
     catch (e) { const b = $('uTw'); if (b) b.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}).</div>`; } };
   const retryLink = (box, msg, fn) => { const b = $(box); if (!b) return;
     b.innerHTML = `<div class="muted">${msg} <a href="#" style="color:#74c0fc">Try again</a></div>`; b.querySelector('a').onclick = e => { e.preventDefault(); fn(); }; };
@@ -2009,9 +2121,10 @@ def load_twrec(data: Path) -> list:
     if not path.exists():
         return []
     try:
-        df = pd.read_csv(path).sort_values(["target", "kind"])
+        df = pd.read_csv(path)
+        df = df[df["lead"] == 1].sort_values(["target", "kind"])
         df = df.replace({np.nan: None})
-        return df.tail(400).to_dict("records")
+        return df.tail(1200).to_dict("records")
     except Exception:
         return []
 
