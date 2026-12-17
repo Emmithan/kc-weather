@@ -8,6 +8,8 @@ on:
     - cron: "30 19 * * *"   # 1:30 PM CST  - fresh model runs (outlook + simulation)
     - cron: "30 7 * * *"    # 1:30 AM CST  - fresh model runs
     - cron: "0 * * * *"     # every hour   - alerts, current conditions, NWS forecast, site
+  push:                   # publishing new code (push_update) rebuilds the site right away
+    branches: [main]
   workflow_dispatch:
     inputs:
       kind:
@@ -25,7 +27,7 @@ permissions:
 # Two lanes so the hourly update never waits behind (or gets bumped by) a long balloon/model run.
 # Each run merges its results into the newest saved data (save_merge.py), so the lanes don't overwrite each other.
 concurrency:
-  group: timberwolf-${{ (github.event.schedule == '0 * * * *' || inputs.kind == 'hourly') && 'light' || 'heavy' }}
+  group: timberwolf-${{ (github.event_name == 'push' || github.event.schedule == '0 * * * *' || inputs.kind == 'hourly') && 'light' || 'heavy' }}
   cancel-in-progress: false
 
 jobs:
@@ -47,6 +49,7 @@ jobs:
             "0 * * * *") k=hourly ;;
             *) k="${{ inputs.kind }}" ;;
           esac
+          k="${k:-hourly}"     # a code push runs like an hourly update
           echo "kind=$k" >> "$GITHUB_OUTPUT"
           echo "Run type: $k"
 

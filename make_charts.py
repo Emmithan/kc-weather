@@ -396,7 +396,7 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 @keyframes twlSpin{to{transform:rotate(360deg)}}
 @keyframes twlPulse{0%,100%{opacity:.75;transform:scale(.97)}50%{opacity:1;transform:scale(1)}}
 @media(prefers-reduced-motion:reduce){#twLoad .dots{animation-duration:3s}#twLoad .ring .wolf{animation:none}}
-</style></head><body>
+</style></head><body data-updated="__UPDATED__">
 <div id="twLoad" role="status" aria-live="polite"><div class="ring"><svg class="wolf" viewBox="94 52 324 428" aria-hidden="true"><g opacity="0.6"><polygon points="256,470 160,382 104,282 118,62 205,165 256,182 307,165 394,62 408,282 352,382" fill="#5b7088"/> <polygon points="118,62 205,165 150,212" fill="#3b4d61"/> <polygon points="394,62 307,165 362,212" fill="#3b4d61"/> <polygon points="104,282 150,212 205,165 256,182 196,262" fill="#6d849e"/> <polygon points="408,282 362,212 307,165 256,182 316,262" fill="#6d849e"/> <polygon points="104,282 196,262 214,340 160,382" fill="#4c5f75"/> <polygon points="408,282 316,262 298,340 352,382" fill="#4c5f75"/> <polygon points="256,182 316,262 298,340 256,440 214,340 196,262" fill="#9fb3c8"/> <polygon points="214,340 256,440 256,470 160,382" fill="#3b4d61"/> <polygon points="298,340 256,440 256,470 352,382" fill="#3b4d61"/> <polygon points="186,262 232,276 204,288" fill="#ffd43b"/> <polygon points="326,262 280,276 308,288" fill="#ffd43b"/> <polygon points="238,418 274,418 256,442" fill="#0f1720"/></g></svg>
   <div class="dots"></div></div><div class="txt" id="twLoadTxt">Loading the latest weather…</div><div class="sub">Timberwolf Wx</div></div>
 <script>
@@ -429,7 +429,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
       <div class="muted" style="font-size:14px">Five models, graded against real weather balloons and airport observations.</div></div>
   </div>
   <div class="muted" style="font-size:13px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-    <span>Olathe &amp; Gardner, KS · updated __UPDATED__</span>
+    <span>Olathe &amp; Gardner, KS · updated __UPDATED__ · <a href="#" id="verTag" title="What's new" style="color:#74c0fc;text-decoration:none"></a></span>
+    <button class="btn" id="installBtn" style="display:none;padding:5px 12px">📲 Install app</button>
     <span class="seg" data-units title="Temperature units for balloon and upper-air numbers"><button data-u="F">°F</button><button data-u="C">°C</button></span></div>
 </header>
 <details class="why">
@@ -464,7 +465,7 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 <section class="card c12"><h2>Radar &amp; rain timing</h2><div id="rdKC"></div></section>
 
 <section class="card c12"><h2>7-day forecast</h2>
-<div style="margin-bottom:12px"><span id="fcBtns"></span> <span class="muted" id="fcMeta" style="margin-left:8px"></span></div>
+<div style="margin-bottom:12px"><span id="fcBtns"></span> <button class="btn" id="fcShare" title="Share a picture of this forecast">📤 Share</button> <span class="muted" id="fcMeta" style="margin-left:8px"></span></div>
 <div id="fcDays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px"></div>
 <div id="fcDetail" class="stat" style="margin-top:12px;display:none;font-size:15px;line-height:1.5"></div>
 <h2 style="margin-top:22px">Hour by hour: <span id="hrTitle" style="color:var(--text)"></span></h2>
@@ -693,7 +694,9 @@ const alertUnits = t => !isF || !t ? t : t
       parts.push(`<b style="color:${MODELS[mn]}">${mn}</b> ${Math.round(Math.max(...temps))}°/${Math.round(Math.min(...temps))}°` +
         (q >= 0.01 ? `, ${q.toFixed(2)}" precip` : ', dry') + (sn >= 0.1 ? `, ${sn.toFixed(1)}" snow` : '')); });
     return parts.length ? `<div style="font-size:11px;margin-top:8px;text-align:left;line-height:1.5">${parts.join('<br>')}</div>` : ''; };
+  const shareBtn = document.getElementById('fcShare');
   const render = name => {
+    if (shareBtn) shareBtn.onclick = () => shareCard({place: name, periods: NWS[name].periods, tz: 'America/Chicago'});
     btns.querySelectorAll('.btn').forEach(b => b.classList.toggle('on', b.dataset.n === name));
     const fc = NWS[name]; const ps = fc.periods;
     document.getElementById('fcMeta').textContent = `National Weather Service (${fc.office || 'EAX'}) · updated ${ago(fc.updated)}` +
@@ -900,6 +903,10 @@ const alertUnits = t => !isF || !t ? t : t
     LS('tw_model_ids', known); return out;
   }
   async function loadPlace(p, force) {
+    try { return await loadPlace1(p, force); }
+    catch (e) { const c = LS('tw_cache_' + p.id); if (c && c.d) return {...c.d, stale: c.t}; throw e; }   // offline: the last saved copy
+  }
+  async function loadPlace1(p, force) {
     const ck = 'tw_cache_' + p.id, c = LS(ck);
     if (!force && c && Date.now() - c.t < 15 * 60e3) return c.d;
     const pt = (await nws(`https://api.weather.gov/points/${(+p.lat).toFixed(4)},${(+p.lon).toFixed(4)}`)).properties;
@@ -975,7 +982,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Radar &amp; rain timing: ${p.name}</h2><div id="uRd"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
-        <div class="muted" style="margin-bottom:10px">National Weather Service (${d.office}) · updated ${ago(d.updated)} · colored lines = model forecasts for this spot</div>
+        <div class="muted" style="margin-bottom:10px"><button class="btn" id="uShare" title="Share a picture of this forecast">📤 Share</button> National Weather Service (${d.office}) · updated ${ago(d.updated)}${d.stale ? ` · <b style="color:#ffb347">saved copy from ${ago(new Date(d.stale).toISOString())} (offline)</b>` : ''} · colored lines = model forecasts for this spot</div>
         <div id="uDays" class="fcdays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${cards.map((c, i) => `<div class="day" data-i="${i}">
           <div style="font-weight:700">${c.title}</div><div class="muted" style="font-size:12px;margin-top:1px">${dl(c.key, /today|tonight|night/i.test(c.title))}</div>
           <div class="ic">${c.ic}</div><div class="sm">${c.short}</div><div><span class="hi">${c.hi != null ? c.hi + '°' : ''}</span> <span class="lo">${c.lo != null ? c.lo + '°' : ''}</span></div>
@@ -2047,8 +2054,9 @@ const alertUnits = t => !isF || !t ? t : t
         const b = bar(); b.style.cssText = `position:sticky;top:0;z-index:2000;background:${S.c};color:${S.lv === 1 ? '#1a1300' : '#fff'};padding:10px 70px 10px 16px;font-size:15px;line-height:1.4;box-shadow:0 2px 10px #0008;cursor:pointer`;
         b.innerHTML = `${txt} <span style="text-decoration:underline;white-space:nowrap;margin-left:6px">What to do →</span>`;
         b.onclick = () => sec && sec.scrollIntoView({behavior: 'smooth', block: 'start'});
-        document.title = `${S.ic} ${top ? top.ev : 'Storm nearby'} · Timberwolf Wx`; }
-      else clearBar();
+        document.title = `${S.ic} ${top ? top.ev : 'Storm nearby'} · Timberwolf Wx`;
+        window.twStormNow = top && top.a ? {places: [opt.name, ...top.who], event: top.ev, icon: S.ic, color: S.c === '#fab005' ? '#c99400' : S.c, until: end ? T(end) : ''} : null; }
+      else { clearBar(); window.twStormNow = null; }
       const nf = 'Notification' in window, on = LS('tw_storm_notify') === 1 && nf && Notification.permission === 'granted';
       const head = lv > 0 ? '' : `<div style="font-size:17px;margin-bottom:6px">✅ <b>All quiet.</b> No storm warnings or watches for ${esc(opt.name)} right now.</div>
         <div class="muted" style="font-size:13px;margin-bottom:10px">Storm mode turns on by itself when a tornado, severe thunderstorm, flood or winter storm warning or watch covers this spot, or a warned storm is headed this way.</div>`;
@@ -2591,6 +2599,7 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      if ($('uShare')) $('uShare').onclick = () => shareCard({place: p.name, periods: d.periods, tz: d.tz});
       climoLazy($('uCl'), {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name, periods: d.periods});
       stormWatch($('uSt'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
@@ -2911,7 +2920,8 @@ const all = SUMMARY.slice().sort((a,b)=> b.valid_utc.localeCompare(a.valid_utc) 
 document.getElementById('all').innerHTML = '<tr>' + cols.map(c=>`<th>${c[1]}</th>`).join('') + '</tr>' +
   all.map(r => '<tr>' + cols.map(([k,,d]) => `<td>${typeof r[k]==='number' ? f(r[k], d ?? 0) : (r[k] === 'observed' ? 'Balloon' : (r[k] ?? '–'))}</td>`).join('') + '</tr>').join('');
 </script>
-<script>__SKYJS__</script></body></html>
+<script>__SKYJS__</script>
+<script>__APPSHELL__</script></body></html>
 """
 
 
@@ -3009,7 +3019,12 @@ def build_dashboard(data: Path, stamps: list[str]):
     now = pd.Timestamp.now(tz=LOCAL_TZ)
     hour = now.hour % 12 or 12
     sky = Path(__file__).resolve().parent / "sky2d.js"
+    here = Path(__file__).resolve().parent
+    ver = load_version()
+    shell = (here / "app_shell.js").read_text(encoding="utf-8") if (here / "app_shell.js").exists() else ""
     html = (DASH_TEMPLATE.replace("__SKYJS__", sky.read_text(encoding="utf-8") if sky.exists() else "")
+            .replace("__APPSHELL__", shell)
+            .replace("__APPV__", str(ver["version"])).replace("__APPNOTES__", json.dumps(ver.get("notes", [])[:10]).replace("</", "<\\/"))
             .replace("__SUMMARY__", json.dumps(records(summ)))
             .replace("__SURFACE__", json.dumps(records(sfc)))
             .replace("__STAMPS__", json.dumps(st))
@@ -3031,13 +3046,28 @@ def build_dashboard(data: Path, stamps: list[str]):
     if src.exists():
         import shutil
         shutil.copytree(src, data / "icons", dirs_exist_ok=True)
+    # installable app: version number (forces open copies to update) + the offline service worker
+    (data / "version.json").write_text(json.dumps({"version": ver["version"]}), encoding="utf-8")
+    swt = here / "sw_template.js"
+    if swt.exists():
+        (data / "sw.js").write_text(swt.read_text(encoding="utf-8").replace("__APPV__", str(ver["version"])), encoding="utf-8")
     (data / "manifest.webmanifest").write_text(json.dumps({
+        "id": "./", "scope": "./", "lang": "en-US", "orientation": "portrait-primary",
         "name": "Timberwolf Wx", "short_name": "Timberwolf Wx",
         "description": "Five models, graded against real weather balloons and airport observations.", "start_url": "./", "display": "standalone",
         "background_color": "#0f1720", "theme_color": "#0f1720",
         "icons": [{"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
                   {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
                   {"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}, indent=1), encoding="utf-8")
+
+
+def load_version() -> dict:
+    """version.json (bumped by push_update.bat): the number the site shows and uses to force updates."""
+    try:
+        v = json.loads((Path(__file__).resolve().parent / "version.json").read_text())
+        return {"version": int(v.get("version", 0)), "notes": v.get("notes", [])}
+    except Exception:
+        return {"version": 0, "notes": []}
 
 
 def main(argv=None):

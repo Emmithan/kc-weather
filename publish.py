@@ -42,8 +42,9 @@ def assemble(dest: Path, days: int) -> int:
         shutil.copytree(DATA / "icons", dest / "icons")
     if (DATA / "sim").exists():
         shutil.copytree(DATA / "sim", dest / "sim", ignore=shutil.ignore_patterns(".*"))
-    if (DATA / "manifest.webmanifest").exists():
-        shutil.copy2(DATA / "manifest.webmanifest", dest / "manifest.webmanifest")
+    for name in ("manifest.webmanifest", "version.json", "sw.js"):     # installable app files
+        if (DATA / name).exists():
+            shutil.copy2(DATA / name, dest / name)
     (dest / "charts").mkdir()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y%m%d%H")
     n = 0
