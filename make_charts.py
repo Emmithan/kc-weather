@@ -362,6 +362,7 @@ details.why summary{cursor:pointer;font-weight:600;color:#ffb347}
 details.why p{margin:8px 0 2px;line-height:1.55;max-width:900px}
 @media(max-width:700px){details.why{margin:10px 12px 0}}
 #userArea>section{margin-bottom:20px}
+@media(max-width:900px){.acgrid{grid-template-columns:1fr !important}}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#263445;margin-right:4px}
 </style></head><body>
 <header>
@@ -826,6 +827,8 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
         <div class="muted" style="margin-bottom:8px">Daily high / low from each model at this exact spot, with the NWS forecast for comparison. HRRR only reaches about 2 days out.</div>
         <div class="chart" style="height:280px"><canvas id="uModelChart"></canvas></div>
         <div style="overflow-x:auto;margin-top:12px"><table id="uModelTable"></table></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>How accurate have the models been here?${d.now ? ` (last 7 days vs. ${d.now.station})` : ''}</h2>
+        <div id="uAcc"><div class="muted">${d.now ? 'Checking the last 7 days of forecasts against the airport…' : 'No nearby airport to check against.'}</div></div></section>
       <div class="muted" style="font-size:12px;margin:0 4px 20px">Forecast point: ${rel} (${(+p.lat).toFixed(3)}, ${(+p.lon).toFixed(3)}) · Forecasts, alerts and observations: National Weather Service ·
         Model data: <a href="https://open-meteo.com/" style="color:#74c0fc">Open-Meteo.com</a> (CC BY 4.0) · loaded ${ago(new Date(d.fetched).toISOString())}
         · <a href="#" id="uRefresh" style="color:#74c0fc">refresh</a></div>`;
@@ -874,13 +877,88 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
           return `<td>${Math.round(j.daily.temperature_2m_max[i])}° / ${Math.round(j.daily.temperature_2m_min[i])}°${q >= 0.01 ? ` · ${q.toFixed(2)}"` : ''}${sn >= 0.1 ? ` · ❄ ${sn.toFixed(1)}"` : ''}</td>`; }).join('') + '</tr>').join('');
   }
 
+  // ---------- Phase 2: how accurate have the models been here? ----------
+  async function loadAccuracy(p, stationId, force) {
+    const ck = 'tw_acc_' + p.id, c = LS(ck);
+    if (!force && c && c.d.station === stationId && Date.now() - c.t < 60 * 60e3) return c.d;
+    const start = new Date(Date.now() - 7 * 86400e3).toISOString().slice(0, 19) + 'Z';
+    const ob = await nws(`https://api.weather.gov/stations/${stationId}/observations?start=${start}&limit=500`);
+    const obs = {};   // 'YYYY-MM-DDTHH' (UTC) -> {t, td, w, dist}
+    (ob.features || []).forEach(f => { const q = f.properties, t = Date.parse(q.timestamp); if (!q.temperature || q.temperature.value == null) return;
+      const hr = Math.round(t / 3600e3) * 3600e3, dist = Math.abs(t - hr); if (dist > 15 * 60e3) return;
+      const key = new Date(hr).toISOString().slice(0, 13);
+      if (!obs[key] || dist < obs[key].dist) obs[key] = {t: q.temperature.value, td: q.dewpoint && q.dewpoint.value,
+        w: q.windSpeed && q.windSpeed.value, dist}; });
+    const known = LS('tw_model_ids') || {}, vars = ['temperature_2m_previous_day1', 'temperature_2m_previous_day2', 'temperature_2m_previous_day3',
+      'dew_point_2m_previous_day1', 'wind_speed_10m_previous_day1'];
+    const out = {station: stationId, obs, models: {}};
+    for (const [mn, ids] of Object.entries(MODEL_TRY)) {
+      for (const id of (known[mn] ? [known[mn]] : ids)) {
+        try { const r = await fetch(`https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}&models=${id}` +
+            `&hourly=${vars.join(',')}&past_days=7&forecast_days=1&timezone=GMT`);
+          if (!r.ok) continue; const j = await r.json(); if (!j.hourly) continue; out.models[mn] = j.hourly; break; } catch (e) { }
+      }
+    }
+    LS(ck, {t: Date.now(), d: out}); return out;
+  }
+  function scoreAccuracy(a) {
+    const now = Date.now(), res = {};
+    for (const [mn, h] of Object.entries(a.models)) {
+      const st = {};
+      const add = (k, e) => { if (e == null || isNaN(e)) return; (st[k] = st[k] || []).push(e); };
+      h.time.forEach((t, i) => { const tm = Date.parse(t + 'Z'); if (tm > now) return; const o = a.obs[t.slice(0, 13)]; if (!o) return;
+        [1, 2, 3].forEach(L => { const f = h[`temperature_2m_previous_day${L}`]; if (f && f[i] != null) add('t' + L, (f[i] - o.t) * 9 / 5); });
+        if (h.dew_point_2m_previous_day1 && h.dew_point_2m_previous_day1[i] != null && o.td != null) add('td1', (h.dew_point_2m_previous_day1[i] - o.td) * 9 / 5);
+        if (h.wind_speed_10m_previous_day1 && h.wind_speed_10m_previous_day1[i] != null && o.w != null) add('w1', (h.wind_speed_10m_previous_day1[i] - o.w) * 0.621371); });
+      const m = arr => arr && arr.length ? arr.reduce((x, y) => x + y, 0) / arr.length : NaN;
+      res[mn] = {}; Object.entries(st).forEach(([k, arr]) => res[mn][k] = {mae: m(arr.map(Math.abs)), bias: m(arr), n: arr.length});
+    }
+    return res;
+  }
+  let accCharts = [];
+  function renderAccuracy(p, a, tz) {
+    const s = scoreAccuracy(a), ms = Object.keys(s).filter(m => s[m].t1 || s[m].t2);
+    const box = $('uAcc'); if (!box) return;
+    if (!ms.length) { box.innerHTML = `<div class="muted">Not enough matching data yet for ${a.station}.</div>`; return; }
+    const f1 = v => v == null || isNaN(v) ? '–' : v.toFixed(1);
+    const best = (k) => { const v = ms.map(m => s[m][k] ? s[m][k].mae : Infinity); const b = Math.min(...v); return b === Infinity ? null : ms[v.indexOf(b)]; };
+    const b1 = best('t1');
+    const headline = b1 ? `<b style="color:${MCOL[b1]}">${b1}</b> has been the best here lately: its temperature forecasts made a day ahead missed by <b>${f1(s[b1].t1.mae)}°F</b> on average` +
+      (ms.filter(m => m !== b1 && s[m].t1).length ? ` (${ms.filter(m => m !== b1 && s[m].t1).map(m => `${m} ${f1(s[m].t1.mae)}°F`).join(', ')}).` : '.') : '';
+    const cols = [['t1', 'Temp, 1 day ahead'], ['t2', 'Temp, 2 days ahead'], ['t3', 'Temp, 3 days ahead'], ['td1', 'Dew pt, 1 day ahead'], ['w1', 'Wind, 1 day ahead']];
+    const bests = Object.fromEntries(cols.map(([k]) => [k, best(k)]));
+    const lean = x => !x ? '–' : Math.abs(x.bias) < 0.5 ? 'about right' : x.bias > 0 ? `${f1(x.bias)}° too warm` : `${f1(-x.bias)}° too cold`;
+    box.innerHTML = `<div style="font-size:16px;margin-bottom:10px">${headline}</div>
+      <div style="overflow-x:auto"><table><tr><th>Model</th>${cols.map(c => `<th>${c[1]}</th>`).join('')}<th>Usually runs</th><th>Hours checked</th></tr>
+      ${ms.map(m => `<tr><td style="color:${MCOL[m]};font-weight:700">${m}</td>` + cols.map(([k]) => { const x = s[m][k];
+        const u = k === 'w1' ? ' mph' : '°F'; return `<td${x && bests[k] === m ? ' style="color:#51cf66;font-weight:700"' : ''}>${x ? f1(x.mae) + u : '–'}</td>`; }).join('') +
+        `<td>${lean(s[m].t1)}</td><td>${s[m].t1 ? s[m].t1.n : 0}</td></tr>`).join('')}</table></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Average miss (lower is better) against ${a.station}'s hourly reports over the last 7 days. Green = best in that column. HRRR only forecasts 2 days ahead.</div>
+      <div style="display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;margin-top:14px" class="acgrid">
+        <div class="chart" style="height:280px"><canvas id="uAccLine"></canvas></div><div class="chart" style="height:280px"><canvas id="uAccLead"></canvas></div></div>`;
+    accCharts.forEach(c => c.destroy()); accCharts = [];
+    const hours = Object.keys(a.obs).sort(), lbl = hours.map(k => new Date(k + ':00:00Z').toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric'}));
+    const ds = [{label: `${a.station} actual`, data: hours.map(k => Math.round(a.obs[k].t * 9 / 5 + 32)), borderColor: '#e6edf3', borderWidth: 2.5, pointRadius: 0, tension: .25}];
+    ms.forEach(m => { const h = a.models[m], idx = Object.fromEntries(h.time.map((t, i) => [t.slice(0, 13), i])), f = h.temperature_2m_previous_day1;
+      if (f) ds.push({label: `${m} (1 day ahead)`, data: hours.map(k => idx[k] != null && f[idx[k]] != null ? f[idx[k]] * 9 / 5 + 32 : null), borderColor: MCOL[m], borderWidth: 1.5, pointRadius: 0, tension: .25}); });
+    accCharts.push(new Chart($('uAccLine'), {type: 'line', data: {labels: lbl, datasets: ds}, options: {maintainAspectRatio: false, spanGaps: true,
+      interaction: {mode: 'index', intersect: false}, plugins: {legend: {position: 'bottom'}, title: {display: true, text: 'Temperature: forecast a day ahead vs. what happened (°F)', color: '#8ea0b4'}},
+      scales: {x: {ticks: {maxTicksLimit: 8}}}}}));
+    accCharts.push(new Chart($('uAccLead'), {type: 'line', data: {labels: ['1 day', '2 days', '3 days'], datasets: ms.map(m => ({label: m,
+      data: [1, 2, 3].map(L => s[m]['t' + L] ? s[m]['t' + L].mae : null), borderColor: MCOL[m], backgroundColor: MCOL[m], tension: .2}))},
+      options: {maintainAspectRatio: false, plugins: {legend: {position: 'bottom'}, title: {display: true, text: 'Temperature miss by how far ahead (°F)', color: '#8ea0b4'}},
+        scales: {y: {beginAtZero: true}, x: {title: {display: true, text: 'Forecast made … ahead'}}}}}));
+  }
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   async function show(p, force) {
     const area = $('userArea');
     area.style.display = 'block'; kcSections().forEach(s => s.style.display = 'none');
     area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
-    try { render(p, await loadPlace(p, force)); }
+    try { const d = await loadPlace(p, force); render(p, d);
+      if (d.now) loadAccuracy(p, d.now.station, force).then(a => renderAccuracy(p, a, d.tz))
+        .catch(e => { const b = $('uAcc'); if (b) b.innerHTML = `<div class="muted">Couldn't load the accuracy check (${e.message}).</div>`; }); }
     catch (e) { area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
       $('uRetry').onclick = ev => { ev.preventDefault(); show(p, true); }; }
   }
