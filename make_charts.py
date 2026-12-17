@@ -790,13 +790,30 @@ const alertUnits = t => !isF || !t ? t : t
 // ---- user locations (saved on this device only) ----
 (() => {
   const LS = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); } catch (e) { return null; } };
-  let places = LS('tw_places') || [], active = LS('tw_active') || 'kc';
+  const MAX_PLACES = 12;
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+  const cleanName = v => String(v ?? '').replace(/[^\p{L}\p{N} .,'’()\/-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Saved place';
+  const inUS = (lat, lon) => isFinite(lat) && isFinite(lon) && lat >= 17 && lat <= 72 && lon >= -180 && lon <= -64;
+  const validPlace = p => p && typeof p === 'object' && inUS(+p.lat, +p.lon);
+  let places = (Array.isArray(LS('tw_places')) ? LS('tw_places') : []).filter(validPlace).slice(0, MAX_PLACES)
+    .map(p => ({name: cleanName(p.name), lat: +p.lat, lon: +p.lon, id: `${(+p.lat).toFixed(3)},${(+p.lon).toFixed(3)}`, sub: cleanName(p.sub || '')}));
+  let active = LS('tw_active') || 'kc'; if (typeof active !== 'string') active = 'kc';
+  // save the list; if the device's storage is full, drop cached forecasts (they refill) and try again
+  const savePlaces = () => { try { localStorage.setItem('tw_places', JSON.stringify(places)); return true; } catch (e) { }
+    try { Object.keys(localStorage).filter(k => /^tw_(cache|acc|snd\d*|sky)_/.test(k)).forEach(k => localStorage.removeItem(k));
+      localStorage.setItem('tw_places', JSON.stringify(places)); return true; } catch (e) { return false; } };
+  // ask the browser to keep this site's saved data (Safari otherwise clears it after ~7 days without a visit)
+  const keepStorage = () => { try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { } };
+  if (places.length) keepStorage();
   const $ = id => document.getElementById(id);
   const MODEL_TRY = {HRRR: ['ncep_hrrr_conus', 'gfs_hrrr'], GFS: ['ncep_gfs_global', 'gfs_global', 'ncep_gfs_seamless', 'gfs_seamless'],
                      ECMWF: ['ecmwf_ifs', 'ecmwf_ifs025']};
   const MCOL = {HRRR: '#ff9f1c', GFS: '#2ca02c', ECMWF: '#9467bd'};
   // fetch with a time limit, so a stalled server can't leave a section stuck on "loading" forever
-  const tfetch = (url, opt = {}, ms = 20000) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  const reqLog = [];   // at most 60 weather-service requests per minute from this page; extra ones wait their turn
+  const budget = async () => { for (;;) { const now = Date.now(); while (reqLog.length && now - reqLog[0] > 60e3) reqLog.shift();
+    if (reqLog.length < 60) { reqLog.push(now); return; } await new Promise(z => setTimeout(z, 60e3 - (now - reqLog[0]) + 50)); } };
+  const tfetch = async (url, opt = {}, ms = 20000) => { await budget(); const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
     return fetch(url, {...opt, signal: c.signal}).finally(() => clearTimeout(t)); };
   const nws = async (url, ms = 20000) => { let err;
     for (let k = 0; k < 3; k++) { try { const r = await tfetch(url, {headers: {Accept: 'application/geo+json'}}, ms); if (r.ok) return r.json(); err = new Error(`NWS ${r.status}`); }
@@ -926,7 +943,9 @@ const alertUnits = t => !isF || !t ? t : t
       <div class="muted" style="font-size:12px;margin:0 4px 20px">Forecast point: ${rel} (${(+p.lat).toFixed(3)}, ${(+p.lon).toFixed(3)}) · Forecasts, alerts and observations: National Weather Service ·
         Model data: <a href="https://open-meteo.com/" style="color:#74c0fc">Open-Meteo.com</a> (CC BY 4.0) · loaded ${ago(new Date(d.fetched).toISOString())}
         · <a href="#" id="uRefresh" style="color:#74c0fc">refresh</a></div>`;
-    $('uRefresh').onclick = e => { e.preventDefault(); show(p, true); };
+    $('uRefresh').onclick = e => { e.preventDefault(); const k = 'tw_refresh_' + p.id, last = +(sessionStorage.getItem(k) || 0);
+      if (Date.now() - last < 60e3) { e.target.textContent = 'already up to date (try again in a minute)'; return; }
+      try { sessionStorage.setItem(k, String(Date.now())); } catch (er) { } show(p, true); };
     // hourly
     const renderHr = (card, first) => {
       const rows = first ? d.hourly.filter(r => new Date(r.time) >= Date.now() - 3600e3).slice(0, 24) : d.hourly.filter(r => dk(r.time) === card.key);
@@ -1387,10 +1406,10 @@ const alertUnits = t => !isF || !t ? t : t
   }
   function chips() {
     $('locChips').innerHTML = `<button class="btn${active === 'kc' ? ' on' : ''}" data-id="kc">⭐ Olathe &amp; Gardner</button>` +
-      places.map(p => `<span class="btn${active === p.id ? ' on' : ''}" data-id="${p.id}" style="display:inline-flex;gap:8px;align-items:center">${p.name}<span data-del="${p.id}" title="Remove" style="opacity:.6">✕</span></span>`).join('');
+      places.map(p => `<span class="btn${active === p.id ? ' on' : ''}" data-id="${esc(p.id)}" style="display:inline-flex;gap:8px;align-items:center">${esc(p.name)}<span data-del="${esc(p.id)}" title="Remove" style="opacity:.6">✕</span></span>`).join('');
     $('locChips').querySelectorAll('[data-id]').forEach(b => b.onclick = ev => { if (ev.target.dataset.del) return; select(b.dataset.id); });
-    $('locChips').querySelectorAll('[data-del]').forEach(x => x.onclick = () => { places = places.filter(p => p.id !== x.dataset.del); LS('tw_places', places);
-      try { localStorage.removeItem('tw_cache_' + x.dataset.del); } catch (e) { } if (active === x.dataset.del) select('kc'); else chips(); });
+    $('locChips').querySelectorAll('[data-del]').forEach(x => x.onclick = () => { const id = x.dataset.del; places = places.filter(p => p.id !== id); savePlaces();
+      try { Object.keys(localStorage).filter(k => k.endsWith('_' + id)).forEach(k => localStorage.removeItem(k)); } catch (e) { } if (active === id) select('kc'); else chips(); });
   }
   function select(id) {
     active = id; LS('tw_active', id); chips();
@@ -1398,12 +1417,23 @@ const alertUnits = t => !isF || !t ? t : t
     const p = places.find(q => q.id === id); if (p) show(p);
   }
   function addPlace(p) {
-    p.id = `${(+p.lat).toFixed(3)},${(+p.lon).toFixed(3)}`;
-    if (!places.some(q => q.id === p.id)) { places.push(p); LS('tw_places', places); }
+    if (!validPlace(p)) { $('locResults').innerHTML = '<span class="muted">That spot is outside the United States, which the National Weather Service doesn\'t cover.</span>'; return; }
+    p = {name: cleanName(p.name), lat: +(+p.lat).toFixed(4), lon: +(+p.lon).toFixed(4), sub: cleanName(p.sub || '')};
+    p.id = `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`;
+    if (!places.some(q => q.id === p.id)) {
+      if (places.length >= MAX_PLACES) { $('locResults').innerHTML = `<span class="muted">You can save up to ${MAX_PLACES} places. Remove one (✕) to add another.</span>`; return; }
+      places.push(p);
+      if (!savePlaces()) { places.pop(); $('locResults').innerHTML = '<span class="muted">This browser isn\'t letting the site save anything (private browsing?), so the place can\'t be kept.</span>'; return; }
+      keepStorage(); }
     $('locPanel').style.display = 'none'; $('locResults').innerHTML = ''; $('locQ').value = ''; select(p.id);
   }
+  const searchLog = []; let searching = false;
   async function search() {
-    const q = $('locQ').value.trim(); if (!q) return;
+    const q = $('locQ').value.replace(/[^\p{L}\p{N} .,'’-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60); if (!q || searching) return;
+    const now = Date.now(); while (searchLog.length && now - searchLog[0] > 60e3) searchLog.shift();
+    if (searchLog.length && now - searchLog[searchLog.length - 1] < 2000) return;
+    if (searchLog.length >= 10) { $('locResults').innerHTML = '<span class="muted">That\'s a lot of searches. Give it a minute and try again.</span>'; return; }
+    searchLog.push(now); searching = true; $('locGo').disabled = true;
     $('locResults').innerHTML = '<span class="muted">Searching…</span>';
     try {
       let res = [];
@@ -1411,21 +1441,25 @@ const alertUnits = t => !isF || !t ? t : t
         res = j.places.map(z => ({name: `${z['place name']}, ${z['state abbreviation']}`, lat: +z.latitude, lon: +z.longitude, sub: `ZIP ${q}`})); } }
       if (!res.length) { const r = await tfetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json&countryCode=US`);
         const j = await r.json(); res = (j.results || []).map(x => ({name: `${x.name}, ${x.admin1 || ''}`.replace(/, $/, ''), lat: x.latitude, lon: x.longitude, sub: x.admin2 ? `${x.admin2} County` : ''})); }
-      $('locResults').innerHTML = res.length ? res.map((x, i) => `<button class="btn" data-i="${i}" style="margin:4px 6px 0 0">${x.name} <span class="muted" style="font-size:12px">${x.sub}</span></button>`).join('')
+      res = res.filter(validPlace).slice(0, 8);
+      $('locResults').innerHTML = res.length ? res.map((x, i) => `<button class="btn" data-i="${i}" style="margin:4px 6px 0 0">${esc(x.name)} <span class="muted" style="font-size:12px">${esc(x.sub)}</span></button>`).join('')
         : '<span class="muted">No US places found. Try "City, ST" or a 5-digit ZIP.</span>';
       $('locResults').querySelectorAll('[data-i]').forEach(b => b.onclick = () => addPlace({...res[b.dataset.i]}));
     } catch (e) { $('locResults').innerHTML = '<span class="muted">Search failed. Check your internet connection.</span>'; }
+    finally { searching = false; setTimeout(() => { $('locGo').disabled = false; }, 2000); }
   }
   $('locAdd').onclick = () => { const pn = $('locPanel'); pn.style.display = pn.style.display === 'none' ? 'block' : 'none'; if (pn.style.display === 'block') $('locQ').focus(); };
   $('locGo').onclick = search; $('locQ').onkeydown = e => { if (e.key === 'Enter') search(); };
+  let locating = false;
   $('locGeo').onclick = () => {
+    if (locating) return;
     if (!navigator.geolocation) { $('locResults').innerHTML = '<span class="muted">This browser can\'t share its location.</span>'; return; }
-    $('locResults').innerHTML = '<span class="muted">Finding you…</span>';
-    navigator.geolocation.getCurrentPosition(async pos => {
+    $('locResults').innerHTML = '<span class="muted">Finding you…</span>'; locating = true; setTimeout(() => locating = false, 15000);
+    navigator.geolocation.getCurrentPosition(async pos => { locating = false;
       const lat = pos.coords.latitude, lon = pos.coords.longitude; let name = 'My location';
       try { const rl = (await nws(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`)).properties.relativeLocation.properties; name = `Near ${rl.city}, ${rl.state}`; } catch (e) { }
       addPlace({name, lat, lon});
-    }, () => { $('locResults').innerHTML = '<span class="muted">Location permission was denied (it also needs the https:// website, not a local file).</span>'; }, {timeout: 15000});
+    }, () => { locating = false; $('locResults').innerHTML = '<span class="muted">Location permission was denied (it also needs the https:// website, not a local file).</span>'; }, {timeout: 15000});
   };
   chips();
   if (active !== 'kc' && places.some(p => p.id === active)) select(active); else if (active !== 'kc') select('kc');
