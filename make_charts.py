@@ -459,6 +459,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px" id="nowCards"></div>
 </section>
 
+<section class="card c12"><h2>Storm mode (Olathe &amp; Gardner)</h2><div id="stKC"></div></section>
+
 <section class="card c12"><h2>Radar &amp; rain timing</h2><div id="rdKC"></div></section>
 
 <section class="card c12"><h2>7-day forecast</h2>
@@ -968,6 +970,7 @@ const alertUnits = t => !isF || !t ? t : t
     $('userArea').innerHTML = `
       ${alerts ? `<section class="card c12" style="margin-bottom:20px"><h2>Alerts for ${p.name}</h2>${alerts}</section>` : ''}
       <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Radar &amp; rain timing: ${p.name}</h2><div id="uRd"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
         <div class="muted" style="margin-bottom:10px">National Weather Service (${d.office}) · updated ${ago(d.updated)} · colored lines = model forecasts for this spot</div>
@@ -1939,6 +1942,179 @@ const alertUnits = t => !isF || !t ? t : t
     else go();
   })();
 
+  // ---------- Storm mode ----------
+  // Checks live NWS alerts for the place on screen every 2 minutes while the page is open. When a warning or watch
+  // covers it, a colored bar sticks to the top of the page, the tab title changes, and the Storm mode section moves
+  // to the top with what's happening, what to do, when the storm reaches you, and a live map of warnings and radar.
+  const STORM = {
+    'Tornado Emergency': {lv: 4, c: '#c2255c', ic: '🌪️', go: 'TAKE COVER NOW. A large, destructive tornado is confirmed. Get to a basement or the most inside room of the lowest floor, cover your head, and stay there.'},
+    'Tornado Warning': {lv: 3, c: '#e03131', ic: '🌪️', go: 'Go now to a basement, or a small inside room on the lowest floor (closet, bathroom, hallway) away from windows. Cover your head and neck. Mobile homes and cars are not safe: get to a sturdy building.'},
+    'Extreme Wind Warning': {lv: 3, c: '#e03131', ic: '💨', go: 'Winds of 115 mph or more are coming. Shelter as you would for a tornado: an inside room on the lowest floor, away from windows.'},
+    'Flash Flood Emergency': {lv: 3, c: '#2b8a3e', ic: '🌊', go: 'Life-threatening flooding. Get to higher ground now. Do not try to drive or walk through water.'},
+    'Severe Thunderstorm Warning': {lv: 2, c: '#f76707', ic: '⛈️', go: 'Get indoors and stay away from windows. Bring pets in, and move cars into a garage if you can do it safely before the storm arrives.'},
+    'Flash Flood Warning': {lv: 2, c: '#2f9e44', ic: '🌊', go: 'Move away from creeks, low spots and underpasses. Never drive through a flooded road: 6 inches of moving water can knock you down and 12 inches can float a car.'},
+    'Blizzard Warning': {lv: 2, c: '#4c6ef5', ic: '🌨️', go: 'Avoid travel: blowing snow can drop visibility to near zero. If you must go, carry a charged phone, blankets, water and a snack.'},
+    'Ice Storm Warning': {lv: 2, c: '#7048e8', ic: '🧊', go: 'Roads, sidewalks and power lines will ice up. Stay off the roads if you can, charge your devices, and be ready for power outages.'},
+    'Winter Storm Warning': {lv: 2, c: '#4c6ef5', ic: '❄️', go: 'Heavy snow or ice is coming. Plan to stay put or leave extra time, keep a winter kit in the car, and check on neighbors who may need help.'},
+    'Tornado Watch': {lv: 1, c: '#fab005', ic: '🔶', go: 'Tornadoes are possible. Know where you would shelter, keep your phone charged with alerts on, and keep shoes and a flashlight handy.'},
+    'Severe Thunderstorm Watch': {lv: 1, c: '#fab005', ic: '🔶', go: 'Severe storms are possible. Keep an eye on the sky and this page, and be ready to head indoors quickly.'},
+    'Flood Watch': {lv: 1, c: '#40c057', ic: '🔶', go: 'Heavy rain could cause flooding. Know a route that avoids low water crossings.'},
+    'Winter Storm Watch': {lv: 1, c: '#748ffc', ic: '🔶', go: 'A winter storm is possible. Get groceries and medicine early and make a plan in case travel gets difficult.'},
+  };
+  const NEAR_EVENTS = ['Tornado Warning', 'Severe Thunderstorm Warning', 'Flash Flood Warning', 'Extreme Wind Warning'];
+  const HAIL = [[4, 'softball'], [3, 'teacup'], [2.75, 'baseball'], [2.5, 'tennis ball'], [2, 'hen egg'], [1.75, 'golf ball'], [1.5, 'ping pong ball'], [1.25, 'half dollar'], [1, 'quarter'], [0.88, 'nickel'], [0.75, 'penny']];
+  const hailName = x => { const h = HAIL.find(([s]) => x >= s - 0.01); return h ? `${h[1]}-size (${x}")` : `${x}"`; };
+  const kmBetween = (a, b) => { const R = Math.PI / 180, x = (b[1] - a[1]) * R * Math.cos((a[0] + b[0]) / 2 * R), y = (b[0] - a[0]) * R; return 6371 * Math.hypot(x, y); };
+  const rings = g => !g ? [] : g.type === 'Polygon' ? g.coordinates : g.type === 'MultiPolygon' ? g.coordinates.flat() : [];
+  const inRing = (pt, ring) => { let ins = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > pt[0]) !== (yj > pt[0]) && pt[1] < (xj - xi) * (pt[0] - yi) / (yj - yi) + xi) ins = !ins; } return ins; };
+  const kmToShape = (g, pt) => { const rs = rings(g); if (!rs.length) return null; if (rs.some(r => inRing(pt, r))) return 0;
+    return Math.min(...rs.flat().map(([lo, la]) => kmBetween(pt, [la, lo]))); };
+  // "TIME...MOT...LOC 0340Z 240DEG 35KT 3875 9520": direction is where the storm comes FROM
+  const motionOf = a => { const s = ((a.properties.parameters || {}).eventMotionDescription || [])[0]; if (!s) return null;
+    const t = Date.parse((s.match(/\d{4}-\d\d-\d\dT[\d:]+[-+Z][\d:]*/) || [])[0]), dir = +(s.match(/(\d+)DEG/) || [])[1], kt = +(s.match(/(\d+)KT/) || [])[1];
+    const pts = [...s.replace(/^.*KT\.*/, '').matchAll(/(-?\d+\.\d+),(-?\d+\.\d+)/g)].map(m => [+m[1], +m[2]]);
+    return isFinite(dir) && isFinite(kt) && pts.length ? {t: isFinite(t) ? t : Date.now(), dir, mph: Math.round(kt * 1.15078), pts} : null; };
+  // when (if ever) the storm's leading points pass within ~6 miles of the place
+  const arrival = (mv, pt) => { if (!mv || mv.mph < 3) return null;
+    const R = Math.PI / 180, to = (mv.dir + 180) * R, v = mv.mph * 1.609 / 3600e3, vx = Math.sin(to) * v, vy = Math.cos(to) * v; let best = null;
+    mv.pts.forEach(([la, lo]) => { const x = (pt[1] - lo) * 111.32 * Math.cos(pt[0] * R), y = (pt[0] - la) * 110.57, tc = (x * vx + y * vy) / (v * v);
+      const miss = Math.hypot(x - vx * tc, y - vy * tc), at = mv.t + tc;
+      if (tc > -10 * 60e3 && miss < 10 && (!best || at < best.at)) best = {at, miss}; });
+    return best; };
+  const until = ms => { const m = Math.round((ms - Date.now()) / 60e3); return m <= 0 ? 'now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr ${m % 60} min`; };
+  const stormDetails = (a, tz) => { const P = a.properties, q = P.parameters || {}, out = [];
+    const hail = parseFloat((q.maxHailSize || [])[0]), gust = parseInt((q.maxWindGust || [])[0]), tor = (q.tornadoDetection || [])[0];
+    if (tor) out.push(tor === 'OBSERVED' ? '🌪️ <b>Tornado confirmed</b> (seen by spotters or on radar)' : tor === 'POSSIBLE' ? '🌪️ A tornado is <b>possible</b> with this storm' : '🌪️ Radar shows <b>rotation</b> (a tornado may be forming or on the ground)');
+    if ((q.tornadoDamageThreat || [])[0]) out.push(`⚠️ Damage threat: <b>${esc(q.tornadoDamageThreat[0].toLowerCase())}</b>`);
+    if (hail > 0) out.push(`🧊 Hail up to <b>${hailName(hail)}</b>`);
+    if (gust > 0) out.push(`💨 Wind gusts to <b>${gust} mph</b>`);
+    if ((q.thunderstormDamageThreat || [])[0]) out.push(`⚠️ Damage threat: <b>${esc(q.thunderstormDamageThreat[0].toLowerCase())}</b>`);
+    if ((q.flashFloodDamageThreat || [])[0]) out.push(`⚠️ Flood damage threat: <b>${esc(q.flashFloodDamageThreat[0].toLowerCase())}</b>`);
+    const mv = motionOf(a); if (mv) out.push(mv.mph < 3 ? '🧭 Storm is nearly stationary' : `🧭 Moving <b>${compass((mv.dir + 180) % 360)}</b> at <b>${mv.mph} mph</b>`);
+    return out; };
+  const eventOf = a => { const P = a.properties, q = P.parameters || {}, t = (q.tornadoDamageThreat || [])[0], f = (q.flashFloodDamageThreat || [])[0];
+    if (P.event === 'Tornado Warning' && t === 'CATASTROPHIC') return 'Tornado Emergency';
+    if (P.event === 'Flash Flood Warning' && f === 'CATASTROPHIC') return 'Flash Flood Emergency';
+    return P.event; };
+  let stormCtl = null;
+  function stormWatch(box, opt) {
+    // opt: {id, tz, name, points: [{name, lat, lon}]}
+    if (stormCtl) stormCtl.stop(); if (!box) return;
+    const sec = box.closest('section'), home = sec && sec.parentNode, anchor = sec && document.createComment('storm');
+    if (sec) home.insertBefore(anchor, sec);
+    let timer = null, dead = false, map = null, layers = null, seen = new Set(LS('tw_storm_seen_' + opt.id) || []), lastLv = -1, firstRun = true;
+    const T = ms => new Date(ms).toLocaleTimeString('en-US', {timeZone: opt.tz, hour: 'numeric', minute: '2-digit'});
+    const bar = () => { let b = document.getElementById('stormBar');
+      if (!b) { b = document.createElement('div'); b.id = 'stormBar'; document.body.insertBefore(b, document.body.firstChild); } return b; };
+    const clearBar = () => { const b = document.getElementById('stormBar'); if (b) b.remove(); document.title = 'Timberwolf Wx'; };
+    const place = lv => { if (!sec) return;   // a warning moves Storm mode to the top; it goes back when things calm down
+      if (lv >= 2) { const top = opt.id === 'kc' ? document.getElementById('alertBox') : document.querySelector('#userArea > section');
+        if (top && top.nextSibling !== sec && top !== sec) top.parentNode.insertBefore(sec, opt.id === 'kc' ? top.nextSibling : top.nextSibling); }
+      else if (anchor.parentNode && anchor.nextSibling !== sec) anchor.parentNode.insertBefore(sec, anchor.nextSibling); };
+    const notify = (a, ev) => { try { if (LS('tw_storm_notify') !== 1 || !('Notification' in window) || Notification.permission !== 'granted') return;
+      new Notification(`${(STORM[ev] || {}).ic || '⚠️'} ${ev}: ${opt.name}`, {body: `Until ${T(Date.parse(a.properties.ends || a.properties.expires))}. ${(STORM[ev] || {}).go || ''}`, icon: 'icons/icon-192.png', tag: a.properties.id}); } catch (e) { } };
+    async function check() {
+      if (dead) return;
+      const here = new Map();
+      await Promise.all(opt.points.map(p => nws(`https://api.weather.gov/alerts/active?point=${(+p.lat).toFixed(4)},${(+p.lon).toFixed(4)}`, 15000)
+        .then(j => (j.features || []).forEach(a => { const ev = eventOf(a); if (!STORM[ev]) return;
+          const k = a.properties.id, o = here.get(k) || {a, ev, who: []}; o.who.push(p.name); here.set(k, o); })).catch(() => { })));
+      let near = [];
+      try { const j = await nws(`https://api.weather.gov/alerts/active?status=actual&event=${NEAR_EVENTS.map(encodeURIComponent).join(',')}`, 20000);
+        near = (j.features || []).filter(a => !here.has(a.properties.id)).map(a => ({a, ev: eventOf(a),
+          km: Math.min(...opt.points.map(p => kmToShape(a.geometry, [+p.lat, +p.lon])).filter(x => x != null))}))
+          .filter(x => isFinite(x.km) && x.km < 160).sort((x, y) => x.km - y.km); } catch (e) { near = null; }
+      if (dead) return;
+      const mine = [...here.values()].sort((x, y) => STORM[y.ev].lv - STORM[x.ev].lv);
+      // a warning nearby that's headed this way counts as "be ready"
+      const coming = (near || []).map(x => ({...x, eta: Math.min(...opt.points.map(p => { const r = arrival(motionOf(x.a), [+p.lat, +p.lon]); return r ? r.at : Infinity; }))}))
+        .filter(x => isFinite(x.eta) && x.eta > Date.now() - 5 * 60e3 && x.eta - Date.now() < 90 * 60e3);
+      const lv = Math.max(mine.length ? STORM[mine[0].ev].lv : 0, coming.length ? 1 : 0);
+      mine.forEach(o => { const k = o.a.properties.id; if (!seen.has(k)) { seen.add(k); if (!firstRun && STORM[o.ev].lv >= 1) notify(o.a, o.ev); } });
+      LS('tw_storm_seen_' + opt.id, [...seen].slice(-40)); firstRun = false;
+      draw(mine, near, coming, lv); place(lv); lastLv = lv;
+    }
+    function draw(mine, near, coming, lv) {
+      // sticky bar + tab title
+      if (lv > 0) { const top = mine[0], S = top ? STORM[top.ev] : STORM['Severe Thunderstorm Watch'];
+        const end = top ? Date.parse(top.a.properties.ends || top.a.properties.expires) : null;
+        const txt = top ? `${S.ic} <b>${esc(top.ev.toUpperCase())}</b> for ${esc(top.who.join(' & '))}${end ? ` until ${T(end)} <span style="opacity:.85">(${until(end)} left)</span>` : ''}${mine.length > 1 ? ` · +${mine.length - 1} more` : ''}`
+          : `⛈️ <b>STORM HEADED THIS WAY</b>: ${esc(coming[0].ev)} could reach ${esc(opt.name)} around ${T(coming[0].eta)}`;
+        const b = bar(); b.style.cssText = `position:sticky;top:0;z-index:2000;background:${S.c};color:${S.lv === 1 ? '#1a1300' : '#fff'};padding:10px 70px 10px 16px;font-size:15px;line-height:1.4;box-shadow:0 2px 10px #0008;cursor:pointer`;
+        b.innerHTML = `${txt} <span style="text-decoration:underline;white-space:nowrap;margin-left:6px">What to do →</span>`;
+        b.onclick = () => sec && sec.scrollIntoView({behavior: 'smooth', block: 'start'});
+        document.title = `${S.ic} ${top ? top.ev : 'Storm nearby'} · Timberwolf Wx`; }
+      else clearBar();
+      const nf = 'Notification' in window, on = LS('tw_storm_notify') === 1 && nf && Notification.permission === 'granted';
+      const head = lv > 0 ? '' : `<div style="font-size:17px;margin-bottom:6px">✅ <b>All quiet.</b> No storm warnings or watches for ${esc(opt.name)} right now.</div>
+        <div class="muted" style="font-size:13px;margin-bottom:10px">Storm mode turns on by itself when a tornado, severe thunderstorm, flood or winter storm warning or watch covers this spot, or a warned storm is headed this way.</div>`;
+      const cards = mine.map(o => { const P = o.a.properties, S = STORM[o.ev], end = Date.parse(P.ends || P.expires), mv = motionOf(o.a);
+        const eta = opt.points.map(p => { const r = arrival(mv, [+p.lat, +p.lon]); return r && r.at > Date.now() - 5 * 60e3 ? `<b>${esc(p.name)}</b> around <b>${T(r.at)}</b>${r.at > Date.now() ? ` (in ${until(r.at)})` : ' (now)'}` : null; }).filter(Boolean);
+        return `<div style="border:2px solid ${S.c};border-radius:12px;padding:14px 16px;margin-bottom:12px;background:${S.c}1f">
+          <div style="font-size:19px;font-weight:800;color:${S.c === '#fab005' ? '#ffd43b' : '#fff'}">${S.ic} ${esc(o.ev)}</div>
+          <div class="muted" style="margin:2px 0 8px">For ${esc(o.who.join(' & '))}${isFinite(end) ? ` · until <b style="color:var(--text)">${T(end)}</b> (${until(end)} left)` : ''} ${P.senderName ? ' · from ' + esc(P.senderName) : ''}</div>
+          <div style="font-size:16px;line-height:1.5;padding:10px 12px;border-radius:8px;background:#0b1118"><b>What to do:</b> ${S.go}</div>
+          ${eta.length ? `<div style="margin-top:8px;font-size:15px">⏱️ Storm arrival: ${eta.join(' · ')} <span class="muted" style="font-size:12px">(from the storm's track; times are estimates)</span></div>` : ''}
+          <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px">${stormDetails(o.a, opt.tz).map(x => `<span>${x}</span>`).join('')}</div>
+          <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Full NWS message</summary>
+            <div style="white-space:pre-wrap;font-size:13px;margin-top:6px">${esc((P.description || '').trim())}${P.instruction ? '\n\n' + esc(P.instruction.trim()) : ''}</div></details></div>`; }).join('');
+      const comingHtml = coming.length ? `<div style="border:2px solid #fab005;border-radius:12px;padding:12px 16px;margin-bottom:12px;background:#fab0051a">
+        <div style="font-size:17px;font-weight:700;color:#ffd43b">⛈️ Headed this way</div>${coming.slice(0, 3).map(x => `<div style="margin-top:6px">${esc(x.ev)} now ${Math.round(x.km * 0.621)} mi away could reach ${esc(opt.name)} around <b>${T(x.eta)}</b> (in ${until(x.eta)}). ${stormDetails(x.a, opt.tz).join(' · ')}</div>`).join('')}
+        <div class="muted" style="font-size:12px;margin-top:6px">Estimated from the storm's current track. Storms can turn, speed up or weaken.</div></div>` : '';
+      const nearList = near == null ? '<div class="muted" style="font-size:13px">Couldn\'t check for warnings nearby.</div>'
+        : near.length ? `<div style="font-size:14px;margin-top:4px"><b>Warnings within 100 miles:</b> ${near.slice(0, 6).map(x => `<span style="white-space:nowrap">${(STORM[x.ev] || {}).ic || '⚠️'} ${esc(x.ev)} ${Math.round(x.km * 0.621)} mi away</span>`).join(' · ')}</div>`
+        : `<div class="muted" style="font-size:13px">No tornado, severe thunderstorm or flash flood warnings within 100 miles.</div>`;
+      const showMap = mine.some(o => o.a.geometry) || (near && near.length);
+      if (!box.querySelector('[data-st]')) box.innerHTML = `<div data-st></div><div data-stmap style="display:none;margin-top:10px">
+        <div id="${opt.id}StMap" style="width:100%;max-width:720px;aspect-ratio:4/3;border-radius:10px;border:1px solid var(--line);background:#0b1118"></div>
+        <div class="muted" style="font-size:12px;margin-top:6px">Live radar (newest frame) with active warnings: <span style="color:#ff6b6b">■</span> tornado <span style="color:#ff922b">■</span> severe thunderstorm <span style="color:#51cf66">■</span> flash flood. Arrows show where each storm is heading in the next 30 minutes.</div></div>
+        <div data-stfoot style="margin-top:10px"></div>`;
+      box.querySelector('[data-st]').innerHTML = head + cards + comingHtml + nearList;
+      box.querySelector('[data-stfoot]').innerHTML = `<div class="muted" style="font-size:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">Checked ${T(Date.now())}. Re-checks every 2 minutes while this page is open. Warnings: National Weather Service.
+        ${nf ? `<button class="btn" data-stn style="padding:4px 10px;font-size:12px">${on ? '🔔 Alerts on in this browser' : '🔕 Alert me in this browser'}</button>` : ''}</div>`;
+      const nb = box.querySelector('[data-stn]');
+      if (nb) nb.onclick = async () => { if (on) { LS('tw_storm_notify', 0); } else { try { const r = await Notification.requestPermission(); LS('tw_storm_notify', r === 'granted' ? 1 : 0); } catch (e) { } }
+        draw(mine, near, coming, lv); };
+      const mw = box.querySelector('[data-stmap]'); mw.style.display = showMap ? '' : 'none';
+      if (showMap && typeof L !== 'undefined') drawMap(mine, near || []);
+    }
+    function drawMap(mine, near) {
+      const el = document.getElementById(opt.id + 'StMap'); if (!el) return;
+      if (!map) { map = L.map(el, {zoomControl: true, attributionControl: false, minZoom: 5, maxZoom: 10}).setView([+opt.points[0].lat, +opt.points[0].lon], 8);
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+        map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+        map.createPane('radar'); map.getPane('radar').style.zIndex = 400; map.getPane('radar').style.filter = 'blur(0.8px) saturate(1.15)';
+        opt.points.forEach(p => L.circleMarker([+p.lat, +p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'}).bindTooltip(esc(p.name), {className: 'simlbl'}).addTo(map));
+        radarMaps['st' + opt.id] = {map, stop() { }, destroy: () => api.stop()}; }
+      if (layers) layers.forEach(l => map.removeLayer(l)); layers = [];
+      const latest = Math.floor((Date.now() - 7 * 60e3) / 300e3) * 300e3, stamp = new Date(latest).toISOString().replace(/[-:T]/g, '').slice(0, 12);
+      layers.push(L.tileLayer(`https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/ridge::USCOMP-N0Q-${stamp}/{z}/{x}/{y}.png`, {opacity: 0.75, maxNativeZoom: 10, maxZoom: 10, pane: 'radar'}).addTo(map));
+      const col = ev => /Tornado|Extreme Wind/.test(ev) ? '#ff6b6b' : /Flood/.test(ev) ? '#51cf66' : /Severe/.test(ev) ? '#ff922b' : '#74c0fc';
+      const all = mine.filter(o => o.a.geometry).concat(near.filter(x => x.km < 160)), bounds = [];
+      all.forEach(o => { const g = o.a.geometry; const poly = L.geoJSON(g, {style: {color: col(o.ev), weight: mine.includes(o) ? 3 : 2, fillOpacity: 0.08}}).bindTooltip(esc(o.ev)).addTo(map); layers.push(poly);
+        if (mine.includes(o) || o.km < 60) bounds.push(poly.getBounds());
+        const mv = motionOf(o.a); if (mv && mv.mph >= 3) { const to = (mv.dir + 180) * Math.PI / 180, d = mv.mph * 0.5 * 1.609;   // 30 minutes of travel
+          mv.pts.forEach(([la, lo]) => { const la2 = la + Math.cos(to) * d / 110.57, lo2 = lo + Math.sin(to) * d / (111.32 * Math.cos(la * Math.PI / 180));
+            layers.push(L.polyline([[la, lo], [la2, lo2]], {color: '#fff', weight: 2, dashArray: '4 4'}).addTo(map), L.circleMarker([la2, lo2], {radius: 3, color: '#fff', fillOpacity: 1}).addTo(map)); }); } });
+      if (bounds.length && !map._stFit) { let b = bounds[0]; bounds.forEach(x => b = b.extend(x)); opt.points.forEach(p => b.extend([+p.lat, +p.lon])); map.fitBounds(b, {padding: [20, 20], maxZoom: 9}); map._stFit = true; }
+      setTimeout(() => { try { map.invalidateSize(); } catch (e) { } }, 50);
+    }
+    const tick = () => { if (!dead && !document.hidden) check().catch(() => { }); };
+    const onVis = () => { if (!document.hidden) tick(); };
+    document.addEventListener('visibilitychange', onVis);
+    const api = {stop() { if (dead) return; dead = true; clearInterval(timer); document.removeEventListener('visibilitychange', onVis); clearBar();
+      if (anchor && anchor.parentNode) { if (sec && sec.isConnected) anchor.parentNode.insertBefore(sec, anchor.nextSibling); anchor.remove(); }
+      if (map) { try { map.remove(); } catch (e) { } map = null; } delete radarMaps['st' + opt.id]; if (stormCtl === api) stormCtl = null; }};
+    stormCtl = api; box.innerHTML = '<div class="muted">Checking for storm warnings…</div>';
+    check().catch(() => { box.innerHTML = '<div class="muted">Couldn\'t reach the National Weather Service for warnings. Trying again in 2 minutes.</div>'; });
+    timer = setInterval(tick, 120e3);
+    return api;
+  }
+  const stormKC = () => stormWatch(document.getElementById('stKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner',
+    points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -2270,6 +2446,7 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      stormWatch($('uSt'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
         .catch(e => { const b = $('uRd'); if (b) b.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
       if (d.now) runAccuracy(p, d, force, gen); else twCity(p, d, null);
@@ -2285,9 +2462,9 @@ const alertUnits = t => !isF || !t ? t : t
       try { Object.keys(localStorage).filter(k => k.endsWith('_' + id)).forEach(k => localStorage.removeItem(k)); } catch (e) { } if (active === id) select('kc'); else chips(); });
   }
   function select(id) {
-    stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy();
+    stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy(); if (stormCtl) stormCtl.stop();
     active = id; LS('tw_active', id); chips();
-    if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); window.dispatchEvent(new Event('resize')); return; }
+    if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); stormKC(); window.dispatchEvent(new Event('resize')); return; }
     const p = places.find(q => q.id === id); if (p) show(p);
   }
   function addPlace(p) {
@@ -2336,7 +2513,7 @@ const alertUnits = t => !isF || !t ? t : t
     }, () => { locating = false; $('locResults').innerHTML = '<span class="muted">Location permission was denied (it also needs the https:// website, not a local file).</span>'; }, {timeout: 15000});
   };
   chips();
-  if (active !== 'kc' && places.some(p => p.id === active)) select(active); else if (active !== 'kc') select('kc');
+  if (active !== 'kc' && places.some(p => p.id === active)) select(active); else if (active !== 'kc') select('kc'); else stormKC();
   const firstDone = () => window.twLoading && window.twLoading.hide();
   if (document.readyState === 'complete') setTimeout(firstDone, 50); else window.addEventListener('load', () => setTimeout(firstDone, 50));
 })();
