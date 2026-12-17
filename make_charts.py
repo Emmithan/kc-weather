@@ -1095,15 +1095,25 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     }
     return null;
   }
-  async function modelProfiles(lat, lon, pastDays) {
-    const known = LS('tw_model_ids') || {}, out = {};
+  // Each model can come from a few Open-Meteo feeds; keep the first one that really has upper-air data
+  const SND_TRY = {HRRR: ['ncep_hrrr_conus', 'gfs_hrrr'], GFS: ['ncep_gfs_global', 'gfs_global', 'ncep_gfs_seamless', 'gfs_seamless', 'ncep_gfs025', 'gfs025'],
+                   ECMWF: ['ecmwf_ifs025', 'ecmwf_ifs', 'ecmwf_aifs025', 'ecmwf_aifs025_single']};
+  function hasUpper(j, iso) {
+    if (iso) return !!profileAt(j, iso);
+    const now = Math.floor(Date.now() / 3600e3) * 3600e3;
+    return [0, 6, 12, 24].some(h => profileAt(j, new Date(now + h * 3600e3).toISOString()));
+  }
+  async function modelProfiles(lat, lon, pastDays, iso) {
+    const known = LS('tw_snd_ids2') || {}, mk = LS('tw_model_ids') || {}, out = {};
     const vars = ['temperature_2m', 'dew_point_2m', 'surface_pressure', 'wind_speed_10m', 'wind_direction_10m'];
     LEVELS.forEach(L => ['temperature', 'relative_humidity', 'geopotential_height', 'wind_speed', 'wind_direction'].forEach(v => vars.push(`${v}_${L}hPa`)));
-    await Promise.all(Object.entries(MODEL_TRY).map(async ([mn, ids]) => {
-      for (const id of (known[mn] ? [known[mn]] : ids)) {
+    await Promise.all(Object.entries(SND_TRY).map(async ([mn, ids]) => {
+      const first = [known[mn], mk[mn]].filter(Boolean), order = [...new Set([...first, ...ids])];
+      for (const id of order) {
         try { const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&hourly=${vars.join(',')}` +
             `&wind_speed_unit=kn&timezone=GMT&past_days=${pastDays}&forecast_days=3`);
-          if (!r.ok) continue; const j = await r.json(); if (!j.hourly) continue; out[mn] = j; return; } catch (e) { }
+          if (!r.ok) continue; const j = await r.json(); if (!j.hourly || !hasUpper(j, iso)) continue;
+          out[mn] = j; if (!iso) { known[mn] = id; LS('tw_snd_ids2', known); } return; } catch (e) { }
       }
     }));
     return out;
@@ -1111,30 +1121,33 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
   function profileAt(j, iso) {          // model profile at the hour nearest iso
     const H = j.hourly, want = Date.parse(iso); let i = -1, best = 1e15;
     H.time.forEach((t, k) => { const d = Math.abs(Date.parse(t + 'Z') - want); if (d < best) { best = d; i = k; } });
-    if (i < 0 || best > 2 * 3600e3 || H.temperature_2m[i] == null) return null;
-    const ps = H.surface_pressure[i], z0 = j.elevation || 0;
-    const prof = [{p: ps, z: z0, t: H.temperature_2m[i], td: H.dew_point_2m[i], wd: H.wind_direction_10m[i], ws: H.wind_speed_10m[i]}];
+    if (i < 0 || best > 2 * 3600e3) return null;
+    const sf = k => (H[k] || [])[i] ?? null, z0 = j.elevation || 0;
+    const ps = sf('surface_pressure') ?? 1013.25 * Math.pow(1 - z0 / 44330, 5.255);
+    const prof = sf('temperature_2m') != null && sf('dew_point_2m') != null
+      ? [{p: ps, z: z0, t: sf('temperature_2m'), td: Math.min(sf('temperature_2m'), sf('dew_point_2m')), wd: sf('wind_direction_10m'), ws: sf('wind_speed_10m')}] : [];
     const g = (k, L) => (H[`${k}_${L}hPa`] || [])[i] ?? null;
     LEVELS.forEach(L => { const t = g('temperature', L), rh = g('relative_humidity', L), z = g('geopotential_height', L);
       if (L >= ps - 2 || t == null || z == null || z <= z0) return;
       prof.push({p: L, z, t, td: rh == null ? null : Math.min(t, tdFromRh(t, rh)), wd: g('wind_direction', L), ws: g('wind_speed', L)}); });
-    if (prof.filter(r => r.t != null && r.td != null).length < 5) return null;
+    if (prof.filter(r => r.t != null && r.td != null).length < 6 || !prof.some(r => r.p <= 500)) return null;
     return {valid: new Date(Date.parse(H.time[i] + 'Z')).toISOString(), prof};
   }
   async function loadSoundings(p, force) {
-    const ck = 'tw_snd2_' + p.id, c = LS(ck);
+    const ck = 'tw_snd4_' + p.id, c = LS(ck);
     if (!force && c && Date.now() - c.t < 30 * 60e3) return c.d;
     const sites = nearestRaob(p.lat, p.lon);
     let site = sites[0], b = await balloon(site);
     if (!b) { site = sites[1]; b = await balloon(site); if (!b) site = sites[0]; }
-    const [here, atSite] = await Promise.all([modelProfiles(p.lat, p.lon, 0), b ? modelProfiles(site.lat, site.lon, 2) : Promise.resolve({})]);
+    const [here, atSite] = await Promise.all([modelProfiles(p.lat, p.lon, 0), b ? modelProfiles(site.lat, site.lon, 2, b.valid) : Promise.resolve({})]);
     // keep only what we draw: profiles at a few times (keeps the saved copy small)
     const steps = [0, 3, 6, 9, 12, 18, 24, 30, 36, 42, 48], now = Math.floor(Date.now() / 3600e3) * 3600e3, models = {}, verify = {};
     for (const [mn, j] of Object.entries(here)) models[mn] = steps.map(s => profileAt(j, new Date(now + s * 3600e3).toISOString())).filter(Boolean);
     if (b) for (const [mn, j] of Object.entries(atSite)) { const pr = profileAt(j, b.valid); if (pr) verify[mn] = pr; }
     const notes = [];
-    Object.keys(MODEL_TRY).forEach(mn => { if (!here[mn]) notes.push(`${mn}: no upper-air data returned`); else if (!models[mn].length) notes.push(`${mn}: upper-air data came back empty`); });
+    Object.keys(SND_TRY).forEach(mn => { if (!here[mn]) notes.push(`${mn}: no upper-air data returned`); else if (!models[mn].length) notes.push(`${mn}: upper-air data came back empty`); });
     if (!b) notes.push(`No balloon data from ${sites[0].id} or ${sites[1].id} in the last 2 days`);
+    else Object.keys(SND_TRY).forEach(mn => { if (!verify[mn]) notes.push(`${mn}: no run saved for the balloon time, so it's left out of the comparison`); });
     const d = {site, balloon: b, models, verify, notes};
     LS(ck, {t: Date.now(), d}); return d;
   }
@@ -1148,7 +1161,8 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     g.fillStyle = '#0f1720'; g.fillRect(0, 0, W, H); g.save(); g.beginPath(); g.rect(L, T, pw, ph); g.clip();
     const line = (pts, col, w, dash) => { g.strokeStyle = col; g.lineWidth = w; g.setLineDash(dash || []); g.beginPath(); pts.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); g.setLineDash([]); };
     const pr = []; for (let p = PMAX; p >= PMIN; p -= 10) pr.push(p);
-    for (let t = -120; t <= 50; t += 10) line(pr.map(p => [X(t, p), Y(p)]), t === 0 ? 'rgba(77,171,247,.7)' : 'rgba(142,160,180,.18)', t === 0 ? 1.4 : 1);
+    for (let t = -120; t <= 50; t += 10) if (t !== 0) line(pr.map(p => [X(t, p), Y(p)]), 'rgba(142,160,180,.18)', 1);
+    line(pr.map(p => [X(0, p), Y(p)]), 'rgba(116,192,252,.85)', 1.4, [7, 5]);
     for (let th = 250; th <= 460; th += 10) line(pr.map(p => [X(th * Math.pow(p / 1000, 0.2857) - 273.15, p), Y(p)]), 'rgba(255,179,71,.13)', 1);
     for (let t0 = -10; t0 <= 35; t0 += 5) { let t = t0; const pts = []; for (let p = 1000; p >= 200; p -= 10) { pts.push([X(t, p), Y(p)]); t -= moistLapse(p, t) * 10; } line(pts, 'rgba(81,207,102,.13)', 1, [4, 4]); }
     layers.forEach(Lr => { const P = Lr.prof.filter(r => r.t != null);
@@ -1160,6 +1174,10 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     g.fillStyle = '#8ea0b4'; g.font = '11px system-ui'; g.textAlign = 'right';
     [1000, 850, 700, 500, 300, 200, 100].forEach(p => { g.fillText(p, L - 5, Y(p) + 4); g.strokeStyle = 'rgba(142,160,180,.25)'; g.beginPath(); g.moveTo(L, Y(p)); g.lineTo(L + pw, Y(p)); g.stroke(); });
     g.textAlign = 'center'; for (let t = -40; t <= 50; t += 10) g.fillText(t + '°', X(t, PMAX), T + ph + 16);
+    { // label the 0°C line where it leaves the plot (right edge or top)
+      let pl = PMIN; for (let p = PMAX; p >= PMIN; p -= 5) { if (X(0, p) > L + pw - 4) { pl = p + 5; break; } }
+      const lx = Math.min(X(0, pl), L + pw - 4), ly = Y(pl);
+      g.font = 'bold 11px system-ui'; g.fillStyle = '#74c0fc'; g.textAlign = 'right'; g.fillText('0°C', lx - 4, Math.max(T + 12, ly + 14)); g.font = '11px system-ui'; }
     g.strokeStyle = '#263445'; g.strokeRect(L, T, pw, ph);
     // wind barbs (first layer with wind)
     const wl = layers.find(l => l.prof.some(r => r.ws != null)); if (wl) { let last = 1e9;
@@ -1194,7 +1212,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
     const box = $('uSnd'); if (!box) return;
     const lt = iso => new Date(iso).toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric'});
     const srcs = []; if (s.balloon) srcs.push({k: 'balloon', label: `Balloon ${s.site.id.replace(/^K/, '')}`});
-    Object.keys(s.models).forEach(m => { if (s.models[m].length) srcs.push({k: m, label: m}); });
+    Object.keys(SND_TRY).forEach(m => { if ((s.models[m] || []).length) srcs.push({k: m, label: m}); });
     if (!srcs.length) { box.innerHTML = '<div class="muted">No sounding data available right now.</div>'; return; }
     let src = srcs[0].k, step = 0;
     box.innerHTML = `<div class="muted" style="margin-bottom:8px">Nearest weather balloon: <b>${s.site.name}</b> (${s.site.id}), ${Math.round(s.site.mi)} mi away${s.balloon ? `, launched for ${lt(s.balloon.valid)}` : ', no recent launch found'}.
@@ -1203,7 +1221,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
       <div class="simbar"><span class="muted">Sounding</span> <span id="sSrc"></span> <select id="sTime"></select></div>
       <div class="simwrap" style="grid-template-columns:minmax(0,600px) minmax(260px,1fr)">
         <div><canvas id="sSkew" style="width:100%;border-radius:10px;border:1px solid var(--line)"></canvas>
-          <div class="muted" style="font-size:12px;margin-top:4px">Red = temperature · green = dew point · blue = wet bulb · dashed white = surface parcel · barbs = wind (kt)</div></div>
+          <div class="muted" style="font-size:12px;margin-top:4px">Red = temperature · green = dew point · solid blue = wet bulb · dashed blue = 0°C (freezing) line · dashed white = surface parcel · barbs = wind (kt)</div></div>
         <div class="simside"><canvas id="sHodo" style="width:100%;max-width:300px;border-radius:10px;border:1px solid var(--line)"></canvas>
           <div class="muted" style="font-size:12px">Hodograph (kt): red 0–1 km, green 1–3, yellow 3–6, blue 6–10 · circle = Bunkers right mover</div>
           <div style="overflow-x:auto"><table id="sParams"></table></div></div></div>
@@ -1231,7 +1249,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
         ['Precipitable water', `${f(a.pw_in, 2)}"`, ''], ['Freezing level', a.frz_ft == null ? '–' : `${f(a.frz_ft)} ft`, ''],
         ['Precip type if it falls*', `<b style="color:${ptc}">${a.ptype || '–'}</b>${a.moist ? '' : ' <span class="muted">(no saturated layer)</span>'}`, ''],
         ['Warm aloft / refreeze', `${f(a.warm_aloft)} / ${f(a.refreeze)} J/kg`, ''], ['Wet-bulb zero', a.wbz_ft == null ? '–' : `${f(a.wbz_ft)} ft`, ''],
-        ['DGZ depth', a.dgz_m == null ? '–' : `${f(a.dgz_m)} m`, ''], ['Kuchera snow ratio', f(a.kuchera, 1), '']
+        ['DGZ depth', a.dgz_m == null ? '–' : `${f(a.dgz_m)} m`, ''], ['Kuchera snow ratio', a.kuchera > 0 ? `${f(a.kuchera, 1)}:1` : '–', '']
       ].map(([k, v, st]) => `<tr><td style="text-align:left">${k}</td><td${st}>${v}</td></tr>`).join('') +
         '<tr><td colspan="2" class="muted" style="font-size:11px;text-align:left">* Bourgouin method on the wet-bulb profile. Yellow / red = notable / significant.</td></tr>';
     };
@@ -1242,7 +1260,7 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
       const ob = ob0, rows = [['850 mb temp (°C)', x => x.l850.t, 1], ['850 mb dew pt (°C)', x => x.l850.td, 1], ['700 mb temp (°C)', x => x.l700.t, 1],
         ['500 mb temp (°C)', x => x.l500.t, 1], ['500 mb height (m)', x => x.l500.z, 0], ['Precipitable water (in)', x => x.pw_in, 2], ['MUCAPE (J/kg)', x => x.mucape, 0],
         ['0–6 km shear (kt)', x => x.shear_0_6, 0]];
-      const an = {}; Object.keys(s.verify).forEach(m => { try { const a = analyze(s.verify[m].prof); if (a.n >= 5) an[m] = a; } catch (e) { } }); const ms = Object.keys(an);
+      const an = {}; Object.keys(s.verify).forEach(m => { try { const a = analyze(s.verify[m].prof); if (a.n >= 5) an[m] = a; } catch (e) { } }); const ms = Object.keys(SND_TRY).filter(m => an[m]);
       $('sVerify').innerHTML = `<tr><th>Level</th><th>Balloon</th>${ms.map(m => `<th style="color:${MCOL[m]}">${m}</th>`).join('')}</tr>` + rows.map(([n, fn, d]) => {
         const o = (() => { try { const v = fn(ob); return v == null || !isFinite(v) ? null : v; } catch (e) { return null; } })(); return `<tr><td style="text-align:left">${n}</td><td>${o == null ? '–' : o.toFixed(d)}</td>` + ms.map(m => { let v = null; try { v = fn(an[m]); if (v != null && !isFinite(v)) v = null; } catch (e) { }
           if (v == null || o == null) return '<td>–</td>'; const e = v - o, big = Math.abs(e) >= (d === 0 && n.includes('height') ? 20 : d === 0 ? 300 : d === 2 ? 0.15 : 2);
