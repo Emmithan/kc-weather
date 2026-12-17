@@ -381,6 +381,7 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 #menuList a{display:block;padding:9px 10px;border-radius:8px;color:var(--text);text-decoration:none;font-size:15px}
 #menuList a:hover{background:#263445}
 @media(max-width:700px){#menuBtn{top:10px;right:10px;width:42px;height:42px}header{padding-right:64px}}
+@media(max-width:700px){[data-cf]{grid-template-columns:1fr !important;gap:6px !important}}
 </style></head><body>
 <button id="menuBtn" aria-label="Open menu" title="Menu">☰</button>
 <div id="menuBack"></div>
@@ -440,6 +441,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 </section>
 
 <section class="card c12"><h2>Timberwolf forecast: Olathe</h2><div id="twKC"></div></section>
+
+<section class="card c12"><h2>How sure are we? (Olathe)</h2><div id="cfKC"><div class="muted">Checking how much the models agree…</div></div></section>
 
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
 <div class="simbar"><span class="muted">Model</span> <span id="simModels"></span></div>
@@ -937,6 +940,7 @@ const alertUnits = t => !isF || !t ? t : t
         <div class="chart" style="height:320px;margin-top:8px"><canvas id="uHrChart"></canvas></div>
         <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="uHrTable"></table></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Timberwolf forecast: ${p.name}</h2><div id="uTw"><div class="muted">Building the Timberwolf forecast…</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>How sure are we? (${p.name})</h2><div id="uCf"><div class="muted">Checking how much the models agree…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
         <div class="chart" style="height:280px"><canvas id="uModelChart"></canvas></div>
@@ -1411,7 +1415,8 @@ const alertUnits = t => !isF || !t ? t : t
         wind: sum(m => r[m].w == null ? null : Math.max(0, r[m].w - twShrink((stats[m] || {}).w1))),
         p: sum(m => r[m].p), sn: sum(m => r[m].sn), cc: sum(m => r[m].cc),
         wet: sum(m => r[m].p == null ? null : (r[m].p >= 0.01 ? 1 : 0)),
-        lo: Math.min(...corr), hi: Math.max(...corr)};
+        lo: Math.min(...corr), hi: Math.max(...corr),
+        mt: Object.fromEntries(avail.map((m, i) => [m, corr[i]])), mp: Object.fromEntries(avail.map(m => [m, r[m].p ?? 0])), msn: Object.fromEntries(avail.map(m => [m, r[m].sn ?? 0]))};
     });
   }
   // daily highs (7 AM–7 PM) and the overnight low after each day (6 PM–9 AM), like NWS
@@ -1457,6 +1462,8 @@ const alertUnits = t => !isF || !t ? t : t
     if (!box) return;
     const stats = opt.acc ? scoreAccuracy(opt.acc) : {}, H = twBlend(opt.models, stats, opt.nowMs || Date.now());
     if (H.length < 24) { box.innerHTML = '<div class="muted">Not enough model data to build the Timberwolf forecast right now.</div>'; return; }
+    const conf = twConfidence(H, stats, opt.tz, {soundings: opt.soundings}), cfBy = Object.fromEntries(conf.map(c => [c.key, c]));
+    try { renderConfidence(opt.confBox, conf, opt.name); } catch (e) { if (opt.confBox) opt.confBox.innerHTML = `<div class="muted">Couldn't work out confidence (${esc(e.message)}).</div>`; }
     const days = twDaily(H, opt.tz), bt = twBacktest(opt.acc, opt.tz), f0 = v => v == null || !isFinite(v) ? '–' : Math.round(v), f1 = v => v == null || !isFinite(v) ? '–' : v.toFixed(1);
     const dl = k => { const d = new Date(k + 'T12:00:00Z'); return {w: d.toLocaleDateString('en-US', {weekday: 'short', timeZone: 'UTC'}), md: d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'})}; };
     const nwsFor = k => { const ps = opt.nws || []; const dk = iso => new Date(iso).toLocaleDateString('en-CA', {timeZone: opt.tz});
@@ -1486,7 +1493,8 @@ const alertUnits = t => !isF || !t ? t : t
         return `<div class="day" style="cursor:default"><div style="font-weight:700">${l.w}</div><div class="muted" style="font-size:12px">${l.md}</div><div class="ic">${twIcon(d)}</div>
           <div><span class="hi">${f0(d.hi)}°</span> <span class="lo">${f0(d.lo)}°</span></div>
           <div class="pop" style="min-height:18px">${d.agree >= 0.34 && d.p >= 0.01 ? `${d.sn >= 0.1 ? '❄ ' + f1(d.sn) + '"' : '💧 ' + d.p.toFixed(2) + '"'} · ${Math.round(d.agree * d.n)}/${d.n} models` : '<span class="muted">dry</span>'}</div>
-          <div class="sm" style="min-height:0;margin-top:4px">NWS ${f0(n.hi)}° / ${f0(n.lo)}°</div></div>`; }).join('')}</div>
+          <div class="sm" style="min-height:0;margin-top:4px">NWS ${f0(n.hi)}° / ${f0(n.lo)}°</div>
+          ${cfBy[d.key] ? `<div style="font-size:11px;margin-top:6px;color:${cfBy[d.key].color}" title="How sure we are (see the next section)">● ${cfBy[d.key].label} confidence</div>` : ''}</div>`; }).join('')}</div>
       <div class="chart" style="height:260px;margin-top:14px"><canvas id="${cid}"></canvas></div>
       <div class="muted" style="font-size:12px;margin-top:4px">Line = Timberwolf temperature; shaded band = the range of the corrected models (narrow = they agree).</div>
       ${btLine ? `<div style="margin-top:12px">${btLine}</div>` : ''}
@@ -1517,7 +1525,12 @@ const alertUnits = t => !isF || !t ? t : t
         const models = !force && c && Date.now() - c.t < 30 * 60e3 ? c.d : await modelData(P0.lat, P0.lon);
         if (!c || force || Date.now() - c.t >= 30 * 60e3) LS(ck, {t: Date.now(), d: models});
         let acc = null; try { acc = await loadAccuracy(P0, 'KOJC', force); } catch (e) { }
-        renderTimberwolf(box, {name: 'Olathe', station: 'KOJC (Olathe)', tz: 'America/Chicago', models, acc, nws: (NWS.Olathe || {}).periods, chartId: 'twChartKC', record: TWREC});
+        // sounding precip type per model per day from the 48-hour outlook (only while it's precipitating)
+        const snd = {}; Object.entries(typeof OUTLOOK !== 'undefined' ? OUTLOOK : {}).forEach(([m, o]) => (o.rows || []).forEach(r => {
+          if (!r.sounding_ptype || !(r.qpf_step_in >= 0.01)) return; const k = new Date(r.valid_utc).toLocaleDateString('en-CA', {timeZone: 'America/Chicago'});
+          (snd[k] = snd[k] || {}); if (!snd[k][m]) snd[k][m] = r.sounding_ptype; }));
+        renderTimberwolf(box, {name: 'Olathe', station: 'KOJC (Olathe)', tz: 'America/Chicago', models, acc, nws: (NWS.Olathe || {}).periods, chartId: 'twChartKC', record: TWREC,
+          confBox: document.getElementById('cfKC'), soundings: snd});
       } catch (e) { box.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}). <a href="#" style="color:#74c0fc">Try again</a></div>`;
         box.querySelector('a').onclick = ev => { ev.preventDefault(); go(true); }; }
     };
@@ -1526,10 +1539,89 @@ const alertUnits = t => !isF || !t ? t : t
     else start();
   })();
 
+  // ---------- "How sure are we?" confidence meter ----------
+  // Per day: how much the corrected models disagree (temps, rain/no rain, snow totals, rain-vs-snow near freezing),
+  // how well they've been doing here lately, and how far out it is. Reasons are written out with real numbers.
+  function twConfidence(H, stats, tz, opt = {}) {
+    const parts = ms => { const s = new Date(ms).toLocaleString('en-CA', {timeZone: tz, hour12: false}); return {d: s.slice(0, 10), h: +s.slice(12, 14) % 24}; };
+    const by = {}; H.forEach(r => { const q = parts(r.ms); (by[q.d] = by[q.d] || []).push({...r, h: q.h}); });
+    const keys = Object.keys(by).sort(), out = [], f0 = v => Math.round(v), f1 = v => v.toFixed(1);
+    const nowMs = opt.nowMs || Date.now();
+    keys.forEach((k, i) => {
+      const day = by[k], next = by[keys[i + 1]] || [], mods = TW_MODELS.filter(m => day.some(r => r.mt && r.mt[m] != null));
+      if (!mods.length) return;
+      const per = {};
+      mods.forEach(m => { const dh = day.filter(r => r.h >= 7 && r.h <= 19 && r.mt[m] != null), nt = day.filter(r => r.h >= 18).concat(next.filter(r => r.h <= 9)).filter(r => r.mt && r.mt[m] != null);
+        per[m] = {hi: dh.length >= 8 ? Math.max(...dh.map(r => r.mt[m])) : null, lo: nt.length >= 10 ? Math.min(...nt.map(r => r.mt[m])) : null,
+          p: day.reduce((a, r) => a + ((r.mp || {})[m] || 0), 0), sn: day.reduce((a, r) => a + ((r.msn || {})[m] || 0), 0),
+          wetT: day.filter(r => ((r.mp || {})[m] || 0) >= 0.01).map(r => r.mt[m])}; });
+      const reasons = [], pen = [];
+      // temperatures
+      const rng = key => { const v = mods.filter(m => per[m][key] != null).map(m => [m, per[m][key]]); if (v.length < 2) return null;
+        v.sort((a, b) => a[1] - b[1]); return {lo: v[0], hi: v[v.length - 1], sp: v[v.length - 1][1] - v[0][1]}; };
+      const rh = rng('hi'), rl = rng('lo'), sp = Math.max(rh ? rh.sp : 0, rl ? rl.sp : 0);
+      const T = clampN(1 - (sp - 2) / 10, 0.12, 1);
+      if (rh && rh.sp >= 4) reasons.push([rh.sp, `Highs range from ${f0(rh.lo[1])}° (${rh.lo[0]}) to ${f0(rh.hi[1])}° (${rh.hi[0]}).`]);
+      else if (rl && rl.sp >= 4) reasons.push([rl.sp, `Overnight lows range from ${f0(rl.lo[1])}° (${rl.lo[0]}) to ${f0(rl.hi[1])}° (${rl.hi[0]}).`]);
+      else if (rh) reasons.push([0, `The models agree on the high within ${Math.max(1, f0(rh.sp))}° (${f0(rh.lo[1])}–${f0(rh.hi[1])}°).`]);
+      // rain / no rain
+      const wet = mods.filter(m => per[m].p >= 0.02), dry = mods.filter(m => per[m].p < 0.02), all = n => n === 2 ? 'Both' : `All ${n}`;
+      const amt = (a, b) => Math.abs(a - b) < 0.01 ? `${a.toFixed(2)}"` : `${a.toFixed(2)}–${b.toFixed(2)}"`;
+      let W = 1;
+      if (wet.length && dry.length) { const f = wet.length / mods.length; W = Math.min(W, 1 - 0.8 * (1 - Math.abs(2 * f - 1)) - 0.15);
+        reasons.push([9, `Only ${wet.length} of ${mods.length} models ${wet.length === 1 ? 'shows' : 'show'} ${wet.some(m => per[m].sn >= 0.1) ? 'precipitation' : 'rain'} (${dry.join(' and ')} ${dry.length > 1 ? 'stay' : 'stays'} dry).`]); }
+      else if (wet.length > 1) { const ps = wet.map(m => per[m].p), mx = Math.max(...ps), mn = Math.min(...ps);
+        if (mx >= 0.15 && mx / Math.max(mn, 0.02) >= 3) { W = Math.min(W, 0.7); reasons.push([6, `${all(wet.length)} models show precipitation, but amounts range from ${mn.toFixed(2)}" to ${mx.toFixed(2)}".`]); }
+        else reasons.push([1, `${all(wet.length)} models show precipitation (${amt(mn, mx)}).`]); }
+      else if (!wet.length && mods.length > 1) reasons.push([0, `${all(mods.length)} models keep it dry.`]);
+      // snow totals
+      const sn = mods.map(m => [m, per[m].sn]).sort((a, b) => a[1] - b[1]);
+      if (sn[sn.length - 1][1] >= 0.5 && sn.length > 1) { const r = sn[sn.length - 1][1] - sn[0][1];
+        const lopsided = sn[0][1] < 0.35 * sn[sn.length - 1][1];
+        if (r >= 1.5 || (lopsided && r >= 0.8)) { W = Math.min(W, clampN(1 - (r - 1) / 6, 0.15, 1), lopsided ? 0.6 : 1); reasons.push([8 + r, `Snow totals range from ${f1(sn[0][1])}" (${sn[0][0]}) to ${f1(sn[sn.length - 1][1])}" (${sn[sn.length - 1][0]}).`]); }
+        else reasons.push([2, `The models agree on about ${f1((sn[0][1] + sn[sn.length - 1][1]) / 2)}" of snow.`]); }
+      // rain vs. snow near freezing
+      const wt = mods.flatMap(m => per[m].wetT);
+      if (wt.length >= 3) { const a = Math.min(...wt), b = Math.max(...wt);
+        if (a <= 36 && b >= 30) { W = Math.min(W, 0.65); reasons.push([7, `Temperatures sit near freezing (${f0(a)}–${f0(b)}°) while it's precipitating, so rain vs. snow vs. ice is a close call.`]); } }
+      // what the site's own model soundings say (Olathe page only)
+      if (opt.soundings && wet.length) { const st = opt.soundings[k];
+        if (st) { const kinds = Object.entries(st).map(([m, t]) => [m, t.includes('sleet') ? 'sleet' : t.includes('freezing') ? 'freezing rain' : t.includes('snow') ? 'snow' : 'rain']);
+          const set = [...new Set(kinds.map(x => x[1]))];
+          if (set.length > 1) { W = Math.min(W, 0.55); reasons.push([10, `The model soundings disagree on precip type (${kinds.map(([m, t]) => `${m}: ${t}`).join(', ')}), a sign of a warm layer aloft that's hard to pin down.`]); }
+          else if (set[0] !== 'rain' && kinds.length > 1) reasons.push([3, `The model soundings agree it would fall as ${set[0]}.`]); } }
+      // recent skill and lead time
+      const L = Math.min(3, Math.max(1, Math.ceil((Date.parse(k + 'T18:00:00Z') - nowMs) / 864e5))), maes = mods.map(m => ((stats[m] || {})['t' + L] || {}).mae).filter(v => isFinite(v));
+      const mae = maes.length ? maes.reduce((a, b) => a + b, 0) / maes.length : null, K = mae == null ? 0.85 : clampN(1 - (mae - 2) / 5, 0.3, 1);
+      if (mae != null && mae >= 3.5) reasons.push([5, `The models have been missing by about ${f0(mae)}° here lately, so even close agreement is less certain.`]);
+      const ahead = Math.round((Date.parse(k + 'T12:00:00Z') - nowMs) / 864e5), Lm = ahead <= 2 ? 1 : ahead === 3 ? 0.95 : ahead === 4 ? 0.9 : ahead === 5 ? 0.85 : 0.8;
+      if (ahead >= 4) reasons.push([4, `${ahead} days out, so forecasts naturally get shakier.`]);
+      if (mods.length === 1) reasons.push([4, `Only ${mods[0]} reaches this far, so there's nothing to compare it against.`]);
+      const score = Math.round(clampN(100 * Math.pow(T, 0.35) * Math.pow(K, 0.2) * Math.pow(clampN(W, 0.05, 1), 0.45) * Lm * (mods.length === 1 ? 0.8 : 1), 5, 99));
+      out.push({key: k, score, label: score >= 75 ? 'High' : score >= 50 ? 'Medium' : 'Low', color: score >= 75 ? '#51cf66' : score >= 50 ? '#ffd43b' : '#ff6b6b',
+        reasons: reasons.sort((a, b) => b[0] - a[0]).slice(0, 3).map(x => x[1])});
+    });
+    return out;
+  }
+  const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+  function renderConfidence(box, conf, name) {
+    if (!box) return;
+    if (!conf.length) { box.innerHTML = '<div class="muted">Not enough model data to judge confidence right now.</div>'; return; }
+    const dl = k => new Date(k + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'});
+    const near = conf.slice(0, 3).filter(c => c.score != null), low = conf.filter(c => c.label === 'Low');
+    box.innerHTML = `<div class="muted" style="margin-bottom:10px">How much to trust the forecast for ${esc(name)}, day by day. We check how much the models disagree, how well they've been doing here lately, and how far out it is.</div>
+      <div style="font-size:15px;margin-bottom:12px">${low.length === conf.length ? '<b style="color:#ff6b6b">The models disagree a lot this week.</b> ' : low.length ? `<b style="color:#ff6b6b">Least certain:</b> ${low.map(c => dl(c.key).split(',')[0]).join(', ')}. ` : ''}<b style="color:${conf[0].color}">${conf[0].label}</b> confidence for ${dl(conf[0].key).split(',')[0]}${conf[1] ? `, <b style="color:${conf[1].color}">${conf[1].label.toLowerCase()}</b> for ${dl(conf[1].key).split(',')[0]}` : ''}.</div>
+      <div style="display:grid;gap:10px">${conf.map(c => `<div class="stat" style="display:grid;grid-template-columns:minmax(110px,150px) minmax(140px,240px) 1fr;gap:14px;align-items:center" data-cf>
+        <div><b>${dl(c.key)}</b></div>
+        <div><div style="display:flex;justify-content:space-between;font-size:13px"><b style="color:${c.color}">${c.label}</b><span class="muted">${c.score}/100</span></div>
+          <div style="height:8px;background:#263445;border-radius:4px;margin-top:4px;overflow:hidden"><div style="height:100%;width:${c.score}%;background:${c.color};border-radius:4px"></div></div></div>
+        <div style="font-size:14px;line-height:1.45">${c.reasons.map(r => `<div>• ${esc(r)}</div>`).join('')}</div></div>`).join('')}</div>`;
+  }
+
   // ---------- location bar ----------
   const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
   let showGen = 0;
-  const twCity = (p, d, acc) => { try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU'}); }
+  const twCity = (p, d, acc) => { try { renderTimberwolf($('uTw'), {name: p.name, station: d.now ? d.now.station : null, tz: d.tz, models: d.models, acc, nws: d.periods, chartId: 'twChartU', confBox: $('uCf')}); }
     catch (e) { const b = $('uTw'); if (b) b.innerHTML = `<div class="muted">Couldn't build the Timberwolf forecast (${esc(e.message)}).</div>`; } };
   const retryLink = (box, msg, fn) => { const b = $(box); if (!b) return;
     b.innerHTML = `<div class="muted">${msg} <a href="#" style="color:#74c0fc">Try again</a></div>`; b.querySelector('a').onclick = e => { e.preventDefault(); fn(); }; };
