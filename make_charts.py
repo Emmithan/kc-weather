@@ -361,6 +361,7 @@ details.why{margin:14px 28px 0;background:var(--card);border:1px solid var(--lin
 details.why summary{cursor:pointer;font-weight:600;color:#ffb347}
 details.why p{margin:8px 0 2px;line-height:1.55;max-width:900px}
 @media(max-width:700px){details.why{margin:10px 12px 0}}
+#userArea>section{margin-bottom:20px}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#263445;margin-right:4px}
 </style></head><body>
 <header>
@@ -379,6 +380,19 @@ details.why p{margin:8px 0 2px;line-height:1.55;max-width:900px}
   So you can see which forecast has actually been getting it right lately, and how much to trust today's.</p>
 </details>
 <main>
+<section class="card c12" id="locBar" style="padding:12px 16px">
+  <div class="simbar" style="margin-bottom:0"><span class="muted">📍 Location</span> <span id="locChips"></span>
+    <button class="btn" id="locAdd">＋ Add a location</button></div>
+  <div id="locPanel" style="display:none;margin-top:10px">
+    <div class="simbar" style="margin-bottom:6px"><input id="locQ" placeholder="City, ST or ZIP (US only)" autocomplete="off"
+      style="flex:1;min-width:200px;background:#0f1720;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:15px">
+      <button class="btn" id="locGo">Search</button><button class="btn" id="locGeo">📍 Use my location</button></div>
+    <div id="locResults"></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">Saved on this device only. Other cities get current conditions from their nearest airport, NWS forecasts and alerts, and model forecasts for that exact spot.</div>
+  </div>
+</section>
+<section class="c12" id="userArea" style="display:none"></section>
+
 <section class="c12" id="alertBox" style="display:none"></section>
 
 <section class="card c12"><h2>Right now</h2>
@@ -700,6 +714,220 @@ const compass = d => d == null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE'
   const start = () => { stop(); play.textContent = '❚❚ Pause'; timer = setInterval(() => { i = (i + 1) % fr().length; show(); }, Number(speed.value)); };
   play.onclick = () => timer ? stop() : start(); speed.onchange = () => { if (timer) start(); };
   setLayer('radar'); setModel(model);
+})();
+
+// ---- user locations (saved on this device only) ----
+(() => {
+  const LS = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); } catch (e) { return null; } };
+  let places = LS('tw_places') || [], active = LS('tw_active') || 'kc';
+  const $ = id => document.getElementById(id);
+  const MODEL_TRY = {HRRR: ['ncep_hrrr_conus', 'gfs_hrrr'], GFS: ['ncep_gfs_global', 'gfs_global', 'ncep_gfs_seamless', 'gfs_seamless'],
+                     ECMWF: ['ecmwf_ifs', 'ecmwf_ifs025']};
+  const MCOL = {HRRR: '#ff9f1c', GFS: '#2ca02c', ECMWF: '#9467bd'};
+  const nws = async url => { for (let k = 0; k < 2; k++) { const r = await fetch(url, {headers: {Accept: 'application/geo+json'}}); if (r.ok) return r.json(); await new Promise(z => setTimeout(z, 800)); } throw new Error('NWS ' + url); };
+  const c2f = c => c == null ? null : Math.round(c * 9 / 5 + 32), kmh = k => k == null ? null : Math.round(k * 0.621371);
+  const expand = (series, amount) => { const out = {}; ((series || {}).values || []).forEach(it => { const [st, dur] = it.validTime.split('/');
+      const m = /P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?/.exec(dur); const h = Math.max(1, (+(m && m[1] || 0)) * 24 + (+(m && m[2] || 0)));
+      const t0 = Date.parse(st); for (let k = 0; k < h; k++) out[new Date(t0 + k * 3600e3).toISOString().slice(0, 13)] = it.value == null ? null : (amount ? it.value / h : it.value); }); return out; };
+
+  // ---------- fetch everything for one place ----------
+  async function modelData(lat, lon) {
+    const out = {}, known = LS('tw_model_ids') || {};
+    for (const [mn, ids] of Object.entries(MODEL_TRY)) {
+      for (const id of (known[mn] ? [known[mn]] : ids)) {
+        const u = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&models=${id}&timezone=auto&forecast_days=7` +
+          '&temperature_unit=fahrenheit&precipitation_unit=inch&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum&hourly=temperature_2m';
+        try { const r = await fetch(u); if (!r.ok) continue; const j = await r.json(); if (!j.daily) continue;
+          out[mn] = j; known[mn] = id; break; } catch (e) { /* try next name */ }
+      }
+    }
+    LS('tw_model_ids', known); return out;
+  }
+  async function loadPlace(p, force) {
+    const ck = 'tw_cache_' + p.id, c = LS(ck);
+    if (!force && c && Date.now() - c.t < 15 * 60e3) return c.d;
+    const pt = (await nws(`https://api.weather.gov/points/${(+p.lat).toFixed(4)},${(+p.lon).toFixed(4)}`)).properties;
+    const tz = pt.timeZone || 'America/Chicago';
+    const [fc, fh, grid, sts, al, models] = await Promise.all([nws(pt.forecast), nws(pt.forecastHourly), nws(pt.forecastGridData),
+      nws(pt.observationStations), nws(`https://api.weather.gov/alerts/active?point=${(+p.lat).toFixed(4)},${(+p.lon).toFixed(4)}`).catch(() => ({features: []})),
+      modelData(p.lat, p.lon).catch(() => ({}))]);
+    // nearest airport with a current temperature
+    let obs = null, station = null;
+    for (const f of (sts.features || []).slice(0, 4)) {
+      try { const o = (await nws(`https://api.weather.gov/stations/${f.properties.stationIdentifier}/observations/latest`)).properties;
+        if (o.temperature && o.temperature.value != null) { obs = o; station = f.properties; break; } } catch (e) { }
+    }
+    const g = {}; ['temperature', 'dewpoint', 'relativeHumidity', 'apparentTemperature', 'skyCover', 'windDirection', 'windSpeed', 'windGust'].forEach(k => g[k] = expand(grid.properties[k]));
+    const amt = {}; ['quantitativePrecipitation', 'snowfallAmount', 'iceAccumulation'].forEach(k => amt[k] = expand(grid.properties[k], true));
+    const hourly = fh.properties.periods.map(h => { const key = new Date(h.startTime).toISOString().slice(0, 13);
+      return {time: h.startTime, is_day: h.isDaytime, short: h.shortForecast, temp_f: h.temperature, feels_f: c2f(g.apparentTemperature[key]) ?? h.temperature,
+        dewpoint_f: c2f(g.dewpoint[key]), rh: g.relativeHumidity[key], sky: g.skyCover[key], pop: (h.probabilityOfPrecipitation || {}).value ?? 0,
+        wind_dir: g.windDirection[key], wind_mph: kmh(g.windSpeed[key]), gust_mph: kmh(g.windGust[key]),
+        qpf_in: amt.quantitativePrecipitation[key] == null ? null : amt.quantitativePrecipitation[key] / 25.4,
+        snow_in: amt.snowfallAmount[key] == null ? null : amt.snowfallAmount[key] / 25.4, ice_in: amt.iceAccumulation[key] == null ? null : amt.iceAccumulation[key] / 25.4}; });
+    const v = k => obs && obs[k] && obs[k].value != null ? obs[k].value : null;
+    const now = obs ? {time: obs.timestamp, text: obs.textDescription, temp_f: c2f(v('temperature')), dewpoint_f: c2f(v('dewpoint')),
+      feels_f: c2f(v('windChill')) ?? c2f(v('heatIndex')) ?? c2f(v('temperature')), rh: v('relativeHumidity') == null ? null : Math.round(v('relativeHumidity')),
+      wind_dir: v('windDirection'), wind_mph: kmh(v('windSpeed')), gust_mph: kmh(v('windGust')),
+      vis_mi: v('visibility') == null ? null : Math.round(v('visibility') / 160.934) / 10,
+      pressure_inhg: (v('barometricPressure') || v('seaLevelPressure')) == null ? null : Math.round((v('barometricPressure') || v('seaLevelPressure')) / 338.639) / 10,
+      station: station.stationIdentifier, station_name: station.name} : null;
+    const d = {tz, office: pt.cwa, rel: pt.relativeLocation && pt.relativeLocation.properties, updated: fc.properties.updateTime || fc.properties.generatedAt,
+      periods: fc.properties.periods.map(q => ({name: q.name, start: q.startTime, is_day: q.isDaytime, temp_f: q.temperature, pop: (q.probabilityOfPrecipitation || {}).value,
+        wind: `${q.windDirection || ''} ${q.windSpeed || ''}`.trim(), short: q.shortForecast, detail: q.detailedForecast})),
+      hourly, now, alerts: (al.features || []).map(f => f.properties).map(a => ({event: a.event, headline: a.headline, ends: a.ends || a.expires, severity: a.severity})),
+      models, fetched: Date.now()};
+    LS(ck, {t: Date.now(), d}); return d;
+  }
+
+  // ---------- render ----------
+  let hrChartU, mChart;
+  function render(p, d) {
+    const tz = d.tz, dk = iso => new Date(iso).toLocaleDateString('en-CA', {timeZone: tz});
+    const hl = iso => new Date(iso).toLocaleString('en-US', {timeZone: tz, hour: 'numeric'});
+    const sev = {Extreme: ['#5c1f24', '#ff6b6b'], Severe: ['#5c1f24', '#ff6b6b'], Moderate: ['#4a3a12', '#ffb347'], Minor: ['#3b3a14', '#ffd43b']};
+    const alerts = d.alerts.map(a => { const [bg, fg] = sev[a.severity] || sev.Minor;
+      return `<div style="background:${bg};border:1px solid ${fg};border-radius:10px;padding:10px 14px;margin-bottom:8px"><b style="color:${fg}">⚠️ ${a.event}</b><div style="margin-top:3px">${a.headline || ''}</div></div>`; }).join('');
+    const o = d.now;
+    const nowHtml = o ? (() => { const hr = +new Date(o.time).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}); const isDay = hr >= 7 && hr < 18;
+      const wind = o.wind_mph == null ? '–' : o.wind_mph === 0 ? 'Calm' : `${compass(o.wind_dir)} ${o.wind_mph} mph` + (o.gust_mph ? `, gusts ${o.gust_mph}` : '');
+      return `<div class="now"><div class="ic">${icon(o.text, isDay)}</div><div><div style="font-size:15px;color:var(--muted)">${p.name} <span style="font-size:12px">(${o.station})</span></div>
+        <div class="big">${o.temp_f ?? '–'}°</div><div style="font-size:16px;margin-top:4px">${o.text || ''}${o.feels_f != null && o.feels_f !== o.temp_f ? ` · feels like ${o.feels_f}°` : ''}</div>
+        <div class="muted" style="font-size:13px;margin-top:6px">Wind ${wind} · Dew pt ${o.dewpoint_f ?? '–'}° · Humidity ${o.rh ?? '–'}% · Visibility ${o.vis_mi ?? '–'} mi · ${o.pressure_inhg ?? '–'} in</div>
+        <div class="muted" style="font-size:12px;margin-top:4px">${o.station_name}, observed ${ago(o.time)}</div></div></div>`; })()
+      : '<div class="muted">No nearby airport report right now.</div>';
+    // day cards
+    const days = []; let cur = null;
+    d.periods.forEach(q => { const k = dk(q.start); if (!cur || cur.key !== k) { cur = {key: k, day: null, night: null}; days.push(cur); } if (q.is_day) cur.day = q; else cur.night = q; });
+    const cards = days.map(x => { const m = x.day || x.night; return {key: x.key, title: x.day ? x.day.name.replace('This Afternoon', 'Today') : 'Tonight', ic: icon(m.short, !!x.day), short: m.short,
+      hi: x.day && x.day.temp_f, lo: x.night && x.night.temp_f, pop: Math.max((x.day || {}).pop || 0, (x.night || {}).pop || 0), wind: m.wind,
+      detail: [x.day, x.night].filter(Boolean).map(q => `<b>${q.name}:</b> ${q.detail}`).join('<br><br>')}; });
+    const mline = key => Object.entries(d.models).map(([mn, j]) => { const i = j.daily.time.indexOf(key); if (i < 0 || j.daily.temperature_2m_max[i] == null) return '';
+      const q = j.daily.precipitation_sum[i] || 0, sn = j.daily.snowfall_sum[i] || 0;
+      return `<b style="color:${MCOL[mn]}">${mn}</b> ${Math.round(j.daily.temperature_2m_max[i])}°/${Math.round(j.daily.temperature_2m_min[i])}°` + (q >= 0.01 ? `, ${q.toFixed(2)}" precip` : ', dry') + (sn >= 0.1 ? `, ${sn.toFixed(1)}" snow` : ''); }).filter(Boolean).join('<br>');
+    const dl = (k, wd) => new Date(k + 'T12:00:00').toLocaleDateString('en-US', wd ? {weekday: 'short', month: 'short', day: 'numeric'} : {month: 'short', day: 'numeric'});
+    const rel = d.rel ? `${d.rel.city}, ${d.rel.state}` : p.name;
+    $('userArea').innerHTML = `
+      ${alerts ? `<section class="card c12" style="margin-bottom:20px"><h2>Alerts for ${p.name}</h2>${alerts}</section>` : ''}
+      <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
+      <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
+        <div class="muted" style="margin-bottom:10px">National Weather Service (${d.office}) · updated ${ago(d.updated)} · colored lines = model forecasts for this spot</div>
+        <div id="uDays" class="fcdays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${cards.map((c, i) => `<div class="day" data-i="${i}">
+          <div style="font-weight:700">${c.title}</div><div class="muted" style="font-size:12px;margin-top:1px">${dl(c.key, /today|tonight|night/i.test(c.title))}</div>
+          <div class="ic">${c.ic}</div><div class="sm">${c.short}</div><div><span class="hi">${c.hi != null ? c.hi + '°' : ''}</span> <span class="lo">${c.lo != null ? c.lo + '°' : ''}</span></div>
+          <div class="pop">${c.pop ? '💧 ' + c.pop + '%' : '&nbsp;'}</div><div class="muted" style="font-size:12px">${c.wind}</div>
+          <div style="font-size:11px;margin-top:8px;text-align:left;line-height:1.5">${mline(c.key)}</div></div>`).join('')}</div>
+        <div id="uDetail" class="stat" style="margin-top:12px;display:none;font-size:15px;line-height:1.5"></div>
+        <h2 style="margin-top:22px">Hour by hour: <span id="uHrTitle" style="color:var(--text)"></span></h2>
+        <div id="uHrStrip" style="display:flex;gap:4px;overflow-x:auto;padding-bottom:8px"></div>
+        <div class="chart" style="height:320px;margin-top:8px"><canvas id="uHrChart"></canvas></div>
+        <div style="overflow-x:auto;margin-top:12px;max-height:520px;overflow-y:auto"><table id="uHrTable"></table></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
+        <div class="muted" style="margin-bottom:8px">Daily high / low from each model at this exact spot, with the NWS forecast for comparison. HRRR only reaches about 2 days out.</div>
+        <div class="chart" style="height:280px"><canvas id="uModelChart"></canvas></div>
+        <div style="overflow-x:auto;margin-top:12px"><table id="uModelTable"></table></div></section>
+      <div class="muted" style="font-size:12px;margin:0 4px 20px">Forecast point: ${rel} (${(+p.lat).toFixed(3)}, ${(+p.lon).toFixed(3)}) · Forecasts, alerts and observations: National Weather Service ·
+        Model data: <a href="https://open-meteo.com/" style="color:#74c0fc">Open-Meteo.com</a> (CC BY 4.0) · loaded ${ago(new Date(d.fetched).toISOString())}
+        · <a href="#" id="uRefresh" style="color:#74c0fc">refresh</a></div>`;
+    $('uRefresh').onclick = e => { e.preventDefault(); show(p, true); };
+    // hourly
+    const renderHr = (card, first) => {
+      const rows = first ? d.hourly.filter(r => new Date(r.time) >= Date.now() - 3600e3).slice(0, 24) : d.hourly.filter(r => dk(r.time) === card.key);
+      $('uHrTitle').textContent = first ? 'next 24 hours' : `${card.title} ${dl(card.key)}`;
+      $('uHrStrip').innerHTML = rows.map((r, i) => `<div class="hr"><div class="t">${i === 0 && first ? 'Now' : hl(r.time)}</div><div class="i">${icon(r.short, r.is_day)}</div><div class="v">${r.temp_f}°</div><div class="p">${r.pop ? '💧' + r.pop + '%' : ''}</div></div>`).join('');
+      const ms = Object.entries(d.models).map(([mn, j]) => { const off = j.utc_offset_seconds * 1000, times = j.hourly.time.map(t => Date.parse(t + 'Z') - off);
+        return {label: `${mn} temp`, type: 'line', showLine: false, pointRadius: 4, pointStyle: 'rectRot', borderColor: MCOL[mn], backgroundColor: MCOL[mn], yAxisID: 'y',
+          data: rows.map(r => { const k = times.indexOf(Date.parse(r.time)); return k < 0 ? null : j.hourly.temperature_2m[k]; })}; }).filter(x => x.data.some(v => v != null));
+      if (hrChartU) hrChartU.destroy();
+      hrChartU = new Chart($('uHrChart'), {data: {labels: rows.map(r => hl(r.time)), datasets: [
+        {type: 'line', label: 'Temp (°F)', data: rows.map(r => r.temp_f), borderColor: css('--obs'), backgroundColor: css('--obs'), tension: .35, yAxisID: 'y', pointRadius: 2},
+        {type: 'line', label: 'Feels like (°F)', data: rows.map(r => r.feels_f), borderColor: '#74c0fc', borderDash: [5, 4], tension: .35, yAxisID: 'y', pointRadius: 0},
+        {type: 'line', label: 'Dew point (°F)', data: rows.map(r => r.dewpoint_f), borderColor: css('--good'), tension: .35, yAxisID: 'y', pointRadius: 0}, ...ms,
+        {type: 'bar', label: 'Precip chance (%)', data: rows.map(r => r.pop ?? 0), backgroundColor: 'rgba(116,192,252,.45)', yAxisID: 'y2'},
+        {type: 'line', label: 'Cloud cover (%)', data: rows.map(r => r.sky), borderColor: 'rgba(173,181,189,.6)', backgroundColor: 'rgba(173,181,189,.12)', fill: true, tension: .35, yAxisID: 'y2', pointRadius: 0}]},
+        options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false}, plugins: {legend: {position: 'bottom'}},
+          scales: {y: {title: {display: true, text: '°F'}}, y2: {position: 'right', min: 0, max: 100, grid: {display: false}, title: {display: true, text: '%'}}}}});
+      const amt = r => r.snow_in >= 0.05 ? `${r.snow_in.toFixed(1)}" snow` : r.ice_in >= 0.01 ? `${r.ice_in.toFixed(2)}" ice` : `${(r.qpf_in || 0).toFixed(2)}"`;
+      $('uHrTable').innerHTML = '<tr><th>Time</th><th>Conditions</th><th>Temp</th><th>Feels like</th><th>Precip</th><th>Amount</th><th>Cloud cover</th><th>Dew point</th><th>Humidity</th><th>Wind</th><th>Gusts</th></tr>' +
+        rows.map(r => `<tr><td>${new Date(r.time).toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric', minute: '2-digit'})}</td><td style="text-align:left">${icon(r.short, r.is_day)} ${r.short}</td>
+          <td>${r.temp_f}°F</td><td>${r.feels_f ?? '–'}°F</td><td style="color:#74c0fc">${r.pop ?? 0}%</td><td style="color:#74c0fc">${amt(r)}</td><td>${r.sky ?? '–'}%</td><td>${r.dewpoint_f ?? '–'}°F</td>
+          <td>${r.rh != null ? Math.round(r.rh) + '%' : '–'}</td><td>${r.wind_mph ?? '–'} mph ${compass(r.wind_dir)}</td><td>${r.gust_mph ? r.gust_mph + ' mph' : '–'}</td></tr>`).join(''); };
+    const el = $('uDays');
+    el.querySelectorAll('.day').forEach(x => x.onclick = () => { el.querySelectorAll('.day').forEach(y => y.classList.remove('on')); x.classList.add('on');
+      $('uDetail').style.display = 'block'; $('uDetail').innerHTML = cards[x.dataset.i].detail; renderHr(cards[x.dataset.i], +x.dataset.i === 0); });
+    el.querySelector('.day') && el.querySelector('.day').classList.add('on');
+    if (cards.length) renderHr(cards[0], true);
+    // models vs NWS daily highs/lows
+    const keys = cards.map(c => c.key);
+    if (mChart) mChart.destroy();
+    const ds = [{label: 'NWS high', data: cards.map(c => c.hi ?? null), borderColor: '#e6edf3', borderWidth: 3, tension: .3},
+                {label: 'NWS low', data: cards.map(c => c.lo ?? null), borderColor: '#adb5bd', borderDash: [5, 4], borderWidth: 2, tension: .3}];
+    Object.entries(d.models).forEach(([mn, j]) => { const at = (arr, k) => { const i = j.daily.time.indexOf(k); return i < 0 ? null : arr[i]; };
+      ds.push({label: `${mn} high`, data: keys.map(k => at(j.daily.temperature_2m_max, k)), borderColor: MCOL[mn], tension: .3, spanGaps: false});
+      ds.push({label: `${mn} low`, data: keys.map(k => at(j.daily.temperature_2m_min, k)), borderColor: MCOL[mn], borderDash: [4, 4], tension: .3}); });
+    mChart = new Chart($('uModelChart'), {type: 'line', data: {labels: cards.map(c => `${c.title.slice(0, 3)} ${dl(c.key)}`), datasets: ds},
+      options: {maintainAspectRatio: false, plugins: {legend: {position: 'bottom'}}, scales: {y: {title: {display: true, text: '°F'}}}}});
+    $('uModelTable').innerHTML = '<tr><th>Day</th><th>NWS</th>' + Object.keys(d.models).map(m => `<th style="color:${MCOL[m]}">${m}</th>`).join('') + '</tr>' +
+      cards.map(c => '<tr><td>' + `${c.title} ${dl(c.key)}` + `</td><td>${c.hi ?? '–'}° / ${c.lo ?? '–'}°${c.pop ? ' · 💧' + c.pop + '%' : ''}</td>` +
+        Object.values(d.models).map(j => { const i = j.daily.time.indexOf(c.key); if (i < 0 || j.daily.temperature_2m_max[i] == null) return '<td class="muted">–</td>';
+          const q = j.daily.precipitation_sum[i] || 0, sn = j.daily.snowfall_sum[i] || 0;
+          return `<td>${Math.round(j.daily.temperature_2m_max[i])}° / ${Math.round(j.daily.temperature_2m_min[i])}°${q >= 0.01 ? ` · ${q.toFixed(2)}"` : ''}${sn >= 0.1 ? ` · ❄ ${sn.toFixed(1)}"` : ''}</td>`; }).join('') + '</tr>').join('');
+  }
+
+  // ---------- location bar ----------
+  const kcSections = () => [...document.querySelectorAll('main > section')].filter(s => !['locBar', 'userArea'].includes(s.id));
+  async function show(p, force) {
+    const area = $('userArea');
+    area.style.display = 'block'; kcSections().forEach(s => s.style.display = 'none');
+    area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Loading forecast, airport report and models…</div></section>`;
+    try { render(p, await loadPlace(p, force)); }
+    catch (e) { area.innerHTML = `<section class="card c12"><h2>${p.name}</h2><div class="muted">Couldn't load weather for this spot (${e.message}). The National Weather Service only covers the United States. <a href="#" id="uRetry" style="color:#74c0fc">Try again</a></div></section>`;
+      $('uRetry').onclick = ev => { ev.preventDefault(); show(p, true); }; }
+  }
+  function chips() {
+    $('locChips').innerHTML = `<button class="btn${active === 'kc' ? ' on' : ''}" data-id="kc">⭐ Olathe &amp; Gardner</button>` +
+      places.map(p => `<span class="btn${active === p.id ? ' on' : ''}" data-id="${p.id}" style="display:inline-flex;gap:8px;align-items:center">${p.name}<span data-del="${p.id}" title="Remove" style="opacity:.6">✕</span></span>`).join('');
+    $('locChips').querySelectorAll('[data-id]').forEach(b => b.onclick = ev => { if (ev.target.dataset.del) return; select(b.dataset.id); });
+    $('locChips').querySelectorAll('[data-del]').forEach(x => x.onclick = () => { places = places.filter(p => p.id !== x.dataset.del); LS('tw_places', places);
+      try { localStorage.removeItem('tw_cache_' + x.dataset.del); } catch (e) { } if (active === x.dataset.del) select('kc'); else chips(); });
+  }
+  function select(id) {
+    active = id; LS('tw_active', id); chips();
+    if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); window.dispatchEvent(new Event('resize')); return; }
+    const p = places.find(q => q.id === id); if (p) show(p);
+  }
+  function addPlace(p) {
+    p.id = `${(+p.lat).toFixed(3)},${(+p.lon).toFixed(3)}`;
+    if (!places.some(q => q.id === p.id)) { places.push(p); LS('tw_places', places); }
+    $('locPanel').style.display = 'none'; $('locResults').innerHTML = ''; $('locQ').value = ''; select(p.id);
+  }
+  async function search() {
+    const q = $('locQ').value.trim(); if (!q) return;
+    $('locResults').innerHTML = '<span class="muted">Searching…</span>';
+    try {
+      let res = [];
+      if (/^\d{5}$/.test(q)) { const r = await fetch(`https://api.zippopotam.us/us/${q}`); if (r.ok) { const j = await r.json();
+        res = j.places.map(z => ({name: `${z['place name']}, ${z['state abbreviation']}`, lat: +z.latitude, lon: +z.longitude, sub: `ZIP ${q}`})); } }
+      if (!res.length) { const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json&countryCode=US`);
+        const j = await r.json(); res = (j.results || []).map(x => ({name: `${x.name}, ${x.admin1 || ''}`.replace(/, $/, ''), lat: x.latitude, lon: x.longitude, sub: x.admin2 ? `${x.admin2} County` : ''})); }
+      $('locResults').innerHTML = res.length ? res.map((x, i) => `<button class="btn" data-i="${i}" style="margin:4px 6px 0 0">${x.name} <span class="muted" style="font-size:12px">${x.sub}</span></button>`).join('')
+        : '<span class="muted">No US places found. Try "City, ST" or a 5-digit ZIP.</span>';
+      $('locResults').querySelectorAll('[data-i]').forEach(b => b.onclick = () => addPlace({...res[b.dataset.i]}));
+    } catch (e) { $('locResults').innerHTML = '<span class="muted">Search failed. Check your internet connection.</span>'; }
+  }
+  $('locAdd').onclick = () => { const pn = $('locPanel'); pn.style.display = pn.style.display === 'none' ? 'block' : 'none'; if (pn.style.display === 'block') $('locQ').focus(); };
+  $('locGo').onclick = search; $('locQ').onkeydown = e => { if (e.key === 'Enter') search(); };
+  $('locGeo').onclick = () => {
+    if (!navigator.geolocation) { $('locResults').innerHTML = '<span class="muted">This browser can\'t share its location.</span>'; return; }
+    $('locResults').innerHTML = '<span class="muted">Finding you…</span>';
+    navigator.geolocation.getCurrentPosition(async pos => {
+      const lat = pos.coords.latitude, lon = pos.coords.longitude; let name = 'My location';
+      try { const rl = (await nws(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`)).properties.relativeLocation.properties; name = `Near ${rl.city}, ${rl.state}`; } catch (e) { }
+      addPlace({name, lat, lon});
+    }, () => { $('locResults').innerHTML = '<span class="muted">Location permission was denied (it also needs the https:// website, not a local file).</span>'; }, {timeout: 15000});
+  };
+  chips();
+  if (active !== 'kc' && places.some(p => p.id === active)) select(active); else if (active !== 'kc') select('kc');
 })();
 
 // ---- skew-T picker
