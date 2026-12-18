@@ -1,6 +1,11 @@
 {
- "version": 2,
+ "version": 3,
  "notes": [
+  {
+   "v": 3,
+   "date": "2026-12-17",
+   "msg": "Storm history"
+  },
   {
    "v": 2,
    "date": "2026-12-17",

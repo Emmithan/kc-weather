@@ -40,6 +40,8 @@ def assemble(dest: Path, days: int) -> int:
     (dest / ".nojekyll").write_text("")
     if (DATA / "icons").exists():
         shutil.copytree(DATA / "icons", dest / "icons")
+    if (DATA / "storms").exists():                                   # storm history tiles
+        shutil.copytree(DATA / "storms", dest / "storms")
     if (DATA / "sim").exists():
         shutil.copytree(DATA / "sim", dest / "sim", ignore=shutil.ignore_patterns(".*"))
     for name in ("manifest.webmanifest", "version.json", "sw.js", "spc_outlook.json"):     # installable app files

@@ -94,6 +94,7 @@ jobs:
           if [ "$K" = balloon ] || [ "$K" = models ]; then
             run outlook.py
             run simulate.py
+            run storm_history.py
           fi
           run alerts.py
           run spc_outlook.py

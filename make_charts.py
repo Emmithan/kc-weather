@@ -488,6 +488,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Today vs. normal &amp; records (Kansas City)</h2><div id="clKC"></div></section>
 
+<section class="card c12"><h2>Storm history (Olathe &amp; Gardner)</h2><div id="shKC"></div></section>
+
 <section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
 
 <section class="card c12"><h2>Simulation: the next 24 hours, model by model</h2>
@@ -1002,6 +1004,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Morning commute (${p.name})</h2><div id="uSc"><div class="muted">Checking morning-commute weather…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Air quality, UV &amp; pollen (${p.name})</h2><div id="uAq"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Today vs. normal &amp; records: ${p.name}</h2><div id="uCl"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Storm history: ${p.name}</h2><div id="uSh"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
         <div class="muted" style="margin-bottom:8px">Each model's daytime high and the overnight low that follows it, at this exact spot, next to the NWS forecast. HRRR only reaches about 2 days out.</div>
@@ -2373,6 +2376,98 @@ const alertUnits = t => !isF || !t ? t : t
   outlookWidget(document.getElementById('olKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner',
     points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]});
 
+  // ---------- Storm history ----------
+  // storms/<lat>_<lon>.json tiles are built by the cloud from NOAA's severe weather database + daily reports.
+  const shTiles = {};
+  const shTile = k => shTiles[k] || (shTiles[k] = tfetch(`storms/${k}.json`, {}, 25000).then(r => r.ok ? r.json() : {t: [], h: [], w: []}).catch(() => null));
+  const shMeta = () => shTiles.meta || (shTiles.meta = tfetch(`storms/meta.json?t=${Math.floor(Date.now() / 3600e3)}`, {}, 15000).then(r => r.ok ? r.json() : null).catch(() => null));
+  const segKm = (pt, la1, lo1, la2, lo2) => { const cx = Math.cos(pt[0] * Math.PI / 180), ax = (lo1 - pt[1]) * cx, ay = la1 - pt[0], bx = (lo2 - pt[1]) * cx, by = la2 - pt[0];
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+    return kmBetween(pt, [la1 + (la2 - la1) * t, lo1 + (lo2 - lo1) * t]); };
+  const EFC = ['#74c0fc', '#69db7c', '#ffd43b', '#ff922b', '#f03e3e', '#c2255c'];
+  const efName = (m, y) => m < 0 ? 'Tornado (strength unknown)' : `${y >= 2007 ? 'EF' : 'F'}${m} tornado`;
+  const ymdDate = n => new Date(Date.UTC(Math.floor(n / 10000), Math.floor(n / 100) % 100 - 1, n % 100, 12));
+  const ymdStr = (n, o = {month: 'short', day: 'numeric', year: 'numeric'}) => ymdDate(n).toLocaleDateString('en-US', {timeZone: 'UTC', ...o});
+  const agoY = n => { const d = (Date.now() - ymdDate(n)) / 864e5; return d < 45 ? `${Math.max(1, Math.round(d))} days ago` : d < 700 ? `${Math.round(d / 30.4)} months ago` : `${Math.round(d / 365.25)} years ago`; };
+  async function historyWidget(box, opt) {
+    // opt: {id, name, points: [{name, lat, lon}]}
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Looking through 70+ years of storm reports…</div>';
+    const pts = opt.points.map(p => [+p.lat, +p.lon]), R = 40.23, NEAR = 16.1;      // 25 miles around, 10 miles "near you"
+    const keys = new Set(); pts.forEach(([la, lo]) => { for (const a of [la - 0.4, la + 0.4]) for (const b of [lo - 0.5, lo + 0.5]) keys.add(`${Math.floor(a)}_${Math.floor(b)}`); });
+    const [meta, ...tiles] = await Promise.all([shMeta(), ...[...keys].map(shTile)]);
+    if (tiles.some(t => t === null) || !meta) { box.innerHTML = `<div class="muted">Storm history isn't available right now${location.protocol === 'file:' ? ' (it loads on the live website)' : ''}. <a href="#" data-retry style="color:#74c0fc">Try again</a></div>`;
+      box.querySelector('[data-retry]').onclick = ev => { ev.preventDefault(); Object.keys(shTiles).forEach(k => { if (shTiles[k] && typeof shTiles[k].then === 'function') delete shTiles[k]; }); historyWidget(box, opt); }; return; }
+    const seen = new Set(), T = [], H = [], W = [];
+    tiles.forEach(t => {
+      (t.t || []).forEach(r => { const k = r.slice(0, 6).join(); if (seen.has(k)) return; seen.add(k); const km = Math.min(...pts.map(pt => segKm(pt, r[2], r[3], r[4], r[5]))); if (km <= R) T.push({r, km}); });
+      (t.h || []).forEach(r => { const km = Math.min(...pts.map(pt => kmBetween(pt, [r[2], r[3]]))); if (km <= R) H.push({r, km}); });
+      (t.w || []).forEach(r => { const km = Math.min(...pts.map(pt => kmBetween(pt, [r[2], r[3]]))); if (km <= R) W.push({r, km}); }); });
+    [T, H, W].forEach(a => a.sort((x, y) => y.r[0] - x.r[0]));
+    const mi = km => km < 1.6 ? 'right here' : `${Math.round(km * 0.621)} mi away`, fmt = n => n.toLocaleString('en-US');
+    const prelim = r => meta.db_end && Math.floor(r[0] / 10000) > meta.db_end ? ' <span class="muted" style="font-size:11px">(preliminary)</span>' : '';
+    const lastOf = (a, near) => a.find(x => x.km <= near) || null;
+    const tLine = x => `${efName(x.r[1], Math.floor(x.r[0] / 10000))}${x.r[6] ? `, ${x.r[6]} mi long` : ''}`, hLine = x => `${hailName(x.r[1])} hail`, wLine = x => x.r[1] >= 58 ? `${x.r[1]} mph wind${x.r[4] ? ' (measured)' : ''}` : 'damaging wind';
+    const lastRow = (ic, label, a, line) => { const x = lastOf(a, NEAR) || lastOf(a, R), far = x && x.km > NEAR;
+      return `<tr><td style="text-align:left;white-space:nowrap">${ic} <b>${label}</b></td><td style="text-align:left">${x ? `<b>${ymdStr(x.r[0])}</b> <span class="muted">(${agoY(x.r[0])})</span>${prelim(x.r)}<br><span style="font-size:13px">${line(x)}, ${mi(x.km)}${far ? ' <span class="muted">(nothing closer)</span>' : ''}</span>` : '<span class="muted">none reported within 25 miles</span>'}</td></tr>`; };
+    const top = (a, score) => a.slice().sort((x, y) => score(y) - score(x) || y.r[0] - x.r[0])[0];
+    const bigT = top(T, x => x.r[1]), deadT = top(T.filter(x => x.r[8] > 0), x => x.r[8]), bigH = top(H, x => x.r[1]), bigW = top(W.filter(x => x.r[1] >= 58), x => x.r[1]);
+    const big = [bigT && bigT.r[1] >= 0 && `🌪️ Strongest tornado: <b>${tLine(bigT)}</b> on ${ymdStr(bigT.r[0])} (${mi(bigT.km)})${bigT.r[9] ? `, ${bigT.r[9]} injured` : ''}`,
+      deadT && `🕯️ Deadliest tornado: ${ymdStr(deadT.r[0])}, <b>${deadT.r[8]} killed</b>${deadT.r[9] ? `, ${deadT.r[9]} injured` : ''} (${tLine(deadT)}, ${mi(deadT.km)})`,
+      bigH && `🧊 Largest hail: <b>${hailName(bigH.r[1])}</b> on ${ymdStr(bigH.r[0])} (${mi(bigH.km)})`,
+      bigW && `💨 Strongest wind: <b>${bigW.r[1]} mph</b>${bigW.r[4] ? ' (measured)' : ' (estimated)'} on ${ymdStr(bigW.r[0])} (${mi(bigW.km)})`].filter(Boolean);
+    // this date in history (today and the 3 days around it)
+    const now = new Date(), md = d => (d.getMonth() + 1) * 100 + d.getDate(), win = new Set([-1, 0, 1].map(o => md(new Date(now.getTime() + o * 864e5))));
+    const onDate = [...T.map(x => ({...x, k: 't'})), ...H.filter(x => x.r[1] >= 1.75).map(x => ({...x, k: 'h'})), ...W.filter(x => x.r[1] >= 70).map(x => ({...x, k: 'w'}))]
+      .filter(x => win.has(x.r[0] % 10000) && Math.floor(x.r[0] / 10000) < now.getFullYear()).sort((a, b) => b.r[0] - a.r[0]).slice(0, 6);
+    const odLine = onDate.length ? onDate.map(x => `<div>• <b>${ymdStr(x.r[0])}</b>: ${x.k === 't' ? tLine(x) : x.k === 'h' ? hLine(x) : wLine(x)}, ${mi(x.km)}</div>`).join('')
+      : `<div class="muted">No tornadoes, big hail or very strong winds were reported within 25 miles around ${now.toLocaleDateString('en-US', {month: 'long', day: 'numeric'})} in any year on record.</div>`;
+    // when storms happen here
+    const byMo = k => { const c = Array(12).fill(0); (k === 't' ? T : k === 'h' ? H : W).forEach(x => c[Math.floor(x.r[0] / 100) % 100 - 1]++); return c; };
+    const mT = byMo('t'), mH = byMo('h'), mW = byMo('w'), tot = mT.map((v, i) => v + mH[i] + mW[i]);
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const pk = tot.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]), peak = pk.slice(0, pk[1] && pk[1][0] >= pk[0][0] * 0.6 ? 2 : 1).map(([, i]) => i).sort((a, b) => a - b);
+    const thisMo = tot[now.getMonth()], share = tot.reduce((a, b) => a + b, 0) ? thisMo / tot.reduce((a, b) => a + b, 0) : 0;
+    const from = Math.min(...[...T, ...H, ...W].map(x => Math.floor(x.r[0] / 10000)), 1950);
+    box.innerHTML = `<div style="font-size:16px;line-height:1.55;margin-bottom:10px">Within 25 miles of ${esc(opt.name)} since ${from}: <b>${fmt(T.length)}</b> tornadoes, <b>${fmt(H.length)}</b> reports of hail 1" or larger, and <b>${fmt(W.length)}</b> damaging wind reports.
+        ${tot.some(v => v) ? `Storms peak in <b>${MON[peak[0]]}${peak[1] != null ? ' and ' + MON[peak[1]] : ''}</b>; ${MON[now.getMonth()]} has ${share < 0.02 ? 'very few' : share < 0.06 ? 'some' : 'a lot'} of them.` : ''}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:14px">
+        <div style="flex:1 1 340px;min-width:280px"><div style="font-weight:700;margin-bottom:4px">The last time, near you</div>
+          <table style="width:100%">${lastRow('🌪️', 'Tornado', T, tLine)}${lastRow('🧊', 'Hail 1"+', H, hLine)}${lastRow('💨', 'Damaging wind', W, wLine)}</table>
+          <div class="muted" style="font-size:12px;margin-top:2px">"Near you" is within 10 miles; if nothing was that close, the nearest within 25 miles.</div>
+          ${big.length ? `<div style="font-weight:700;margin:12px 0 4px">The biggest on record (within 25 miles)</div><div style="line-height:1.8;font-size:14px">${big.join('<br>')}</div>` : ''}
+          <div style="font-weight:700;margin:12px 0 4px">This week in history</div><div style="line-height:1.7;font-size:14px">${odLine}</div></div>
+        <div style="flex:1 1 360px;min-width:280px"><div id="${opt.id}ShMap" style="width:100%;aspect-ratio:1/1;max-height:420px;border-radius:10px;border:1px solid var(--line);background:#0b1118"></div>
+          <div class="muted" style="font-size:12px;margin-top:6px">Tornado tracks by strength: ${EFC.map((c, i) => `<span style="color:${c}">━ ${i}</span>`).join(' ')} <span style="color:#868e96">━ ?</span> · <span style="color:#fcc419">●</span> hail 2"+ · <span style="color:#da77f2">●</span> wind 75+ mph · circle = 25 miles</div></div></div>
+      <div class="chart" style="height:210px;margin-top:12px"><canvas id="${opt.id}ShCh"></canvas></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Source: NOAA Storm Prediction Center severe weather database${meta.db_end ? ` (official through ${meta.db_end}; later reports are preliminary, through ${meta.recent_through ? ymdStr(+meta.recent_through.replace(/-/g, '')) : '?'})` : ''}.
+        Reports come from people who saw or measured the storm, so towns and roads have more of them than open country, and older years have fewer.</div>`;
+    const cv = document.getElementById(opt.id + 'ShCh');
+    if (cv && typeof Chart !== 'undefined') { if (twChart[opt.id + 'Sh']) twChart[opt.id + 'Sh'].destroy();
+      twChart[opt.id + 'Sh'] = new Chart(cv, {type: 'bar', data: {labels: MON, datasets: [{label: 'Tornadoes', data: mT, backgroundColor: '#f03e3e'}, {label: 'Hail 1"+', data: mH, backgroundColor: '#fcc419'}, {label: 'Damaging wind', data: mW, backgroundColor: '#9775fa'}]},
+        options: {maintainAspectRatio: false, plugins: {legend: {position: 'bottom', labels: {boxWidth: 12}}, title: {display: true, text: 'Reports by month (all years)', color: '#8ea0b4'}},
+          scales: {x: {stacked: true}, y: {stacked: true, title: {display: true, text: 'reports'}}}}}); }
+    const el = document.getElementById(opt.id + 'ShMap'); if (!el || typeof L === 'undefined') return;
+    if (radarMaps['sh' + opt.id]) radarMaps['sh' + opt.id].destroy();
+    const map = L.map(el, {attributionControl: false, minZoom: 6, maxZoom: 13}).setView(pts[0], 9);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+    map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+    pts.forEach(p => L.circle(p, {radius: R * 1000, color: '#adb5bd', weight: 1, dashArray: '4 4', fill: false, interactive: false}).addTo(map));
+    H.filter(x => x.r[1] >= 2).forEach(x => L.circleMarker([x.r[2], x.r[3]], {radius: 2 + x.r[1] * 1.2, color: '#fcc419', weight: 1, fillOpacity: 0.5}).bindTooltip(`${hailName(x.r[1])} hail · ${ymdStr(x.r[0])}`).addTo(map));
+    W.filter(x => x.r[1] >= 75).forEach(x => L.circleMarker([x.r[2], x.r[3]], {radius: 4, color: '#da77f2', weight: 1, fillOpacity: 0.6}).bindTooltip(`${x.r[1]} mph wind · ${ymdStr(x.r[0])}`).addTo(map));
+    T.slice().sort((a, b) => a.r[1] - b.r[1]).forEach(x => { const c = x.r[1] >= 0 ? EFC[Math.min(5, x.r[1])] : '#868e96', tip = `${tLine(x)} · ${ymdStr(x.r[0])}${x.r[8] ? ` · ${x.r[8]} killed` : ''}`;
+      const ll = [[x.r[2], x.r[3]], [x.r[4], x.r[5]]];
+      (ll[0][0] === ll[1][0] && ll[0][1] === ll[1][1] ? L.circleMarker(ll[0], {radius: 4, color: c, weight: 2, fillOpacity: 0.9}) : L.polyline(ll, {color: c, weight: 2 + Math.max(0, x.r[1]), opacity: 0.85}))
+        .bindTooltip(tip).addTo(map); });
+    pts.forEach((p, i) => L.circleMarker(p, {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'}).bindTooltip(esc(opt.points[i].name), {className: 'simlbl'}).addTo(map));
+    radarMaps['sh' + opt.id] = {map, stop() { }, destroy() { try { map.remove(); } catch (e) { } delete radarMaps['sh' + opt.id]; }};
+    setTimeout(() => { try { map.invalidateSize(); } catch (e) { } }, 60);
+  }
+  const historyLazy = (box, opt) => { if (!box) return; const go = () => historyWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build storm history (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  historyLazy(document.getElementById('shKC'), {id: 'kc', name: 'Olathe & Gardner', points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -2704,6 +2799,7 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      historyLazy($('uSh'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       if ($('uShare')) $('uShare').onclick = () => shareCard({place: p.name, periods: d.periods, tz: d.tz});
       climoLazy($('uCl'), {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name, periods: d.periods});
@@ -2724,7 +2820,7 @@ const alertUnits = t => !isF || !t ? t : t
   }
   function select(id) {
     stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy(); if (stormCtl) stormCtl.stop();
-    Object.keys(radarMaps).filter(k => k.startsWith('olu')).forEach(k => radarMaps[k].destroy());
+    Object.keys(radarMaps).filter(k => k.startsWith('olu') || k.startsWith('shu')).forEach(k => radarMaps[k].destroy());
     active = id; LS('tw_active', id); chips();
     if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); stormKC(); window.dispatchEvent(new Event('resize')); return; }
     const p = places.find(q => q.id === id); if (p) show(p);
