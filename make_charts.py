@@ -488,6 +488,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Today vs. normal &amp; records (Kansas City)</h2><div id="clKC"></div></section>
 
+<section class="card c12"><h2>Snow season (Kansas City)</h2><div id="snKC"></div></section>
+
 <section class="card c12"><h2>Storm history (Olathe &amp; Gardner)</h2><div id="shKC"></div></section>
 
 <section class="card c12"><h2>Model leaderboard (Olathe)</h2><div id="lbKC"></div></section>
@@ -1004,6 +1006,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Morning commute (${p.name})</h2><div id="uSc"><div class="muted">Checking morning-commute weather…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Air quality, UV &amp; pollen (${p.name})</h2><div id="uAq"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Today vs. normal &amp; records: ${p.name}</h2><div id="uCl"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Snow season: ${p.name}</h2><div id="uSn"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm history: ${p.name}</h2><div id="uSh"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Model leaderboard (${p.name})</h2><div id="uLb"><div class="muted">${d.now ? 'Scoring the last 7 days…' : 'No nearby airport to score against.'}</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>What the models say: ${p.name}</h2>
@@ -2171,24 +2174,48 @@ const alertUnits = t => !isF || !t ? t : t
     const N = {}; CAL.forEach((k, i) => { const t = [0, 0, 0, 0, 0, 0, 0, 0];
       for (let o = -7; o <= 7; o++) { const S = sum[CAL[(i + o + 366) % 366]]; if (S) S.forEach((v, j) => t[j] += v); }
       N[k] = {hi: t[1] ? t[0] / t[1] : null, lo: t[3] ? t[2] / t[3] : null, p: t[5] > 100 ? t[4] / t[5] : null, sn: t[7] > 100 ? t[6] / t[7] : null}; });
+    // snow seasons (July-June), freeze dates and Christmas snow cover, for the Snow season tracker
+    const ss = {}, sOf = y => ss[y] || (ss[y] = {sn: 0, nd: 0, ff: null, lf: null}), xmas = {}, bigDays = [];
+    rows.forEach(r => { const y = +r[0].slice(0, 4), mo = +r[0].slice(5, 7), lo = av(r[2]), sn = av(r[4]), sd = av(r[5]), S = sOf(mo >= 7 ? y : y - 1);
+      if (sn != null) { S.sn += sn; S.nd++; if (sn >= 4) bigDays.push([r[0], sn]); }
+      if (lo != null && lo <= 32) { if (mo >= 7) { if (!S.ff) S.ff = r[0]; } else sOf(y - 1).lf = r[0]; }
+      if (r[0].slice(5) === '12-25' && (sd != null || sn != null)) xmas[y] = (sd != null ? sd : 0) >= 1 || (sn != null && sn >= 1); });
+    const lastY = ys[ys.length - 1], full = Object.entries(ss).filter(([y, S]) => +y < (new Date().getMonth() >= 6 ? lastY : lastY - 1) && S.nd >= 300);
+    const dOff = (ds, y) => Math.round((Date.parse(ds) - Date.UTC(+y, 6, 1)) / 864e5);      // days after July 1
+    const med = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
+    const nrm = full.filter(([y]) => +y >= nFrom && +y < nTo), snows = full.map(([y, S]) => [+y, S.sn]).sort((a, b) => b[1] - a[1]);
+    const ffs = full.filter(([, S]) => S.ff).map(([y, S]) => [+y, dOff(S.ff, y)]), lfs = full.filter(([, S]) => S.lf).map(([y, S]) => [+y, dOff(S.lf, y)]);
+    const xy = Object.entries(xmas), xy91 = xy.filter(([y]) => +y >= nFrom);
+    const season = {normal: nrm.length >= 10 ? nrm.reduce((a, [, S]) => a + S.sn, 0) / nrm.length : null, most: snows[0] || null, least: snows[snows.length - 1] || null, n: full.length,
+      ff: ffs.length ? {med: med(ffs.map(x => x[1])), early: ffs.reduce((a, x) => x[1] < a[1] ? x : a), late: ffs.reduce((a, x) => x[1] > a[1] ? x : a)} : null,
+      lf: lfs.length ? {med: med(lfs.map(x => x[1])), early: lfs.reduce((a, x) => x[1] < a[1] ? x : a), late: lfs.reduce((a, x) => x[1] > a[1] ? x : a)} : null,
+      xmas: xy.length >= 20 ? {pct: Math.round(xy.filter(([, v]) => v).length / xy.length * 100), pct91: xy91.length >= 10 ? Math.round(xy91.filter(([, v]) => v).length / xy91.length * 100) : null,
+        last: Math.max(...xy.filter(([, v]) => v).map(([y]) => +y), 0) || null, years: xy.length} : null,
+      big: bigDays.sort((a, b) => b[1] - a[1]).slice(0, 5)};
     const out = {}; CAL.forEach(k => out[k] = [rec[k] ? rec[k].hi : null, rec[k] ? rec[k].hiY.slice(-3) : [], rec[k] ? rec[k].lo : null, rec[k] ? rec[k].loY.slice(-3) : [],
       N[k].hi, N[k].lo, N[k].p, N[k].sn]);
-    return {days: out, from: ys[0], nFrom, nTo};
+    return {days: out, from: ys[0], nFrom, nTo, season};
   }
-  async function climoData(opt) {
+  // one download serves both "Today vs. normal" and "Snow season" (they load at the same time)
+  const climoMemo = {};
+  function climoData(opt) { const k = opt.sid || `${(+opt.lat).toFixed(2)},${(+opt.lon).toFixed(2)}`, m = climoMemo[k];
+    if (m && Date.now() - m.t < 10 * 60e3) return m.p;
+    const p = climoData0(opt); climoMemo[k] = {t: Date.now(), p}; p.catch(() => delete climoMemo[k]); return p; }
+  try { Object.keys(localStorage).filter(k => /^tw_climo_(?!sid_)/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { }   // old-format copies
+  async function climoData0(opt) {
     try { return await climoData1(opt); }
     catch (e) { if (!opt.sid) throw e; return climoData1({...opt, sid: null}); }   // fall back to the nearest long-running station
   }
   async function climoData1(opt) {
     const st = await climoStation(opt), today = new Date().toLocaleDateString('en-CA', {timeZone: opt.tz});
-    const kb = `tw_climo_${st.sid.replace(/\W/g, '_')}`, kr = kb + '_r'; let base = LS(kb), recent = LS(kr);
+    const kb = `tw_climo2_${st.sid.replace(/\W/g, '_')}`, kr = kb + '_r'; let base = LS(kb), recent = LS(kr);
     if (!base || Date.now() - base.t > 7 * 864e5) {
-      const j = await acis('StnData', {sid: st.sid, sdate: 'por', edate: today, elems: 'maxt,mint,pcpn,snow', meta: 'name'}, 60000);
+      const j = await acis('StnData', {sid: st.sid, sdate: 'por', edate: today, elems: 'maxt,mint,pcpn,snow,snwd', meta: 'name'}, 60000);
       if (!(j.data || []).length) throw new Error('the station has no history');
       base = {t: Date.now(), name: (j.meta || {}).name || st.name, ...climoBoil(j.data)}; LS(kb, base);
       recent = {t: Date.now(), rows: j.data.slice(-400)}; LS(kr, recent); }
     else if (!recent || Date.now() - recent.t > 3 * 3600e3) {
-      const j = await acis('StnData', {sid: st.sid, sdate: dayAdd(today, -399), edate: today, elems: 'maxt,mint,pcpn,snow'}, 25000);
+      const j = await acis('StnData', {sid: st.sid, sdate: dayAdd(today, -399), edate: today, elems: 'maxt,mint,pcpn,snow,snwd'}, 25000);
       recent = {t: Date.now(), rows: j.data || []}; LS(kr, recent); }
     return {st, base, rows: recent.rows, today};
   }
@@ -2467,6 +2494,81 @@ const alertUnits = t => !isF || !t ? t : t
   const historyLazy = (box, opt) => { if (!box) return; const go = () => historyWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build storm history (${esc(e.message)}).</div>`; });
     if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
   historyLazy(document.getElementById('shKC'), {id: 'kc', name: 'Olathe & Gardner', points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]});
+
+  // ---------- Snow season tracker ----------
+  // Uses the same NOAA station history as "Today vs. normal & records" (one download serves both).
+  const SNOWY = /snow|flurr|sleet|wintry|blizzard|ice pellets/i;
+  const snowAmt = txt => { const t = (txt || '').replace(/\s+/g, ' '), W = {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10};
+    let m = t.match(/(?:new )?snow (?:and sleet )?accumulation of (\w+) to (\w+) inch/i); if (m) return `${W[m[1]] || m[1]}–${W[m[2]] || m[2]}"`;
+    m = t.match(/(?:new )?snow (?:and sleet )?accumulation of (?:around |up to |near )(\w+) inch/i); if (m) return `around ${W[m[1]] || m[1]}"`;
+    if (/accumulation of less than (?:one|half an) inch/i.test(t)) return 'under 1"';
+    if (/little or no (?:snow )?accumulation/i.test(t)) return 'little or no accumulation';
+    return ''; };
+  async function seasonWidget(box, opt) {
+    // opt: same as climoWidget
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Looking up the snow season…</div>';
+    let C; try { C = await climoData(opt); }
+    catch (e) { box.innerHTML = `<div class="muted">Couldn't get snow history (${esc(e.message)}). <a href="#" data-retry style="color:#74c0fc">Try again</a></div>`;
+      box.querySelector('[data-retry]').onclick = ev => { ev.preventDefault(); seasonWidget(box, opt); }; return; }
+    const {base, rows, today} = C, Z = base.season;
+    if (!Z) { box.innerHTML = '<div class="muted">Snow history is still loading; refresh in a minute.</div>'; return; }
+    const tz = opt.tz, y0 = +today.slice(0, 4) - (+today.slice(5, 7) >= 7 ? 0 : 1), sStart = `${y0}-07-01`, D = k => base.days[k] || [];
+    const md = (off, y = y0) => new Date(Date.UTC(y, 6, 1 + off, 12)).toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'});
+    const obs = {}; rows.forEach(r => obs[r[0]] = {lo: av(r[2]), sn: av(r[4]), sd: av(r[5])});
+    // this season so far
+    let sn = 0, snN = 0, nrm = 0, ff = null, lf = null, big = null, depth = null; const cum = [], cumN = [], labels = [];
+    for (let ds = sStart, i = 0; ds <= dayAdd(sStart, 364); ds = dayAdd(ds, 1), i++) {
+      const d = D(ds.slice(5)), o = obs[ds];
+      if (d[7] != null) nrm += d[7];
+      if (ds < today && o) { if (o.sn != null) { sn += o.sn; snN++; if (o.sn >= 0.1 && (!big || o.sn > big[1])) big = [ds, o.sn]; } if (o.lo != null && o.lo <= 32) { if (!ff && ds.slice(5, 7) >= '07') ff = ds; if (ds.slice(5, 7) < '07') lf = ds; } }
+      if (ds >= `${y0}-10-01` && ds <= `${y0 + 1}-05-31`) { labels.push(new Date(ds + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})); cumN.push(+nrm.toFixed(2)); cum.push(ds < today ? +sn.toFixed(2) : null); }
+    }
+    for (let i = 1; i <= 4; i++) { const o = obs[dayAdd(today, -i)]; if (o && o.sd != null) { depth = o.sd; break; } }
+    let nrmToDate = 0; for (let ds = sStart; ds < today; ds = dayAdd(ds, 1)) { const d = D(ds.slice(5)); if (d[7] != null) nrmToDate += d[7]; }
+    const full = Z.normal != null ? Z.normal : nrm, pct = nrmToDate > 0.3 ? Math.round(sn / nrmToDate * 100) : null, f1 = v => v < 0.05 && v > 0 ? 'a trace' : `${v.toFixed(1)}"`;
+    // next snow chance in the forecast
+    const P = (opt.periods || []).filter(q => Date.parse(q.start) > Date.now() - 11 * 3600e3), nx = P.find(q => SNOWY.test(q.short || '') || (SNOWY.test(q.detail || '') && (q.pop || 0) >= 20 && !/no snow/i.test(q.detail || '')));
+    const nxWhen = nx ? (() => { const h = (Date.parse(nx.start) - Date.now()) / 3600e3; return h <= 2 ? 'now' : h < 36 ? `in about ${Math.round(h)} hours` : `in ${Math.round(h / 24)} days`; })() : '';
+    const nxLine = nx ? `❄️ <b>Next snow chance: ${esc(nx.name)}</b> (${nxWhen})${nx.pop ? `, ${nx.pop}% chance` : ''}: ${esc(nx.short)}${snowAmt(nx.detail) ? `, <b>${snowAmt(nx.detail)}</b>` : ''}.`
+      : '☀️ No snow in the 7-day forecast.';
+    // white Christmas
+    const mmdd = today.slice(5), xmasSeason = mmdd >= '11-15' && mmdd <= '12-25', xmasP = P.find(q => new Date(q.start).toLocaleDateString('en-CA', {timeZone: tz}).slice(5) === '12-25' && q.is_day);
+    const X = Z.xmas, xmasLine = X && xmasSeason ? `<div style="border:1px solid #74c0fc;border-radius:12px;padding:10px 14px;margin:10px 0;background:#74c0fc12">🎄 <b>White Christmas?</b> Historically a <b>${X.pct}%</b> chance of 1" or more of snow on the ground on Christmas morning${X.pct91 != null ? ` (${X.pct91}% since ${base.nFrom})` : ''}. ${X.last ? `The last one was <b>${X.last}</b>.` : ''}
+      ${xmasP ? `<br>Christmas Day forecast: <b>${esc(xmasP.short)}</b>, high ${xmasP.temp_f}°${xmasP.pop ? `, ${xmasP.pop}% chance of precipitation` : ''}.` : ''}${depth != null && depth >= 1 ? ` There's <b>${depth}"</b> on the ground now.` : ''}</div>` : '';
+    // freeze dates
+    const ffLine = Z.ff ? (ff ? `🥶 First freeze this fall: <b>${new Date(ff + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})}</b> (usually around ${md(Z.ff.med)})`
+      : `🥶 First fall freeze hasn't happened yet; it usually comes around <b>${md(Z.ff.med)}</b> (latest on record: ${md(Z.ff.late[1])}, ${Z.ff.late[0]})`) : '';
+    const springNow = mmdd >= '01-01' && mmdd < '07-01';
+    const lfLine = Z.lf ? `🌱 Last spring freeze usually comes around <b>${md(Z.lf.med)}</b>; the latest on record was ${md(Z.lf.late[1], Z.lf.late[0])}, ${Z.lf.late[0] + 1}.${springNow && lf ? ` This year's latest so far: ${new Date(lf + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})}.` : ''}` : '';
+    const seasonName = `${y0}–${String(y0 + 1).slice(2)}`;
+    box.innerHTML = `<div style="font-size:16px;line-height:1.55">❄️ <b>${seasonName} season so far: ${sn > 0 ? f1(sn) + '</b> of snow' : 'no snow yet</b>'}${nrmToDate > 0.05 ? `, vs. ${nrmToDate.toFixed(1)}" normal by now${pct != null ? ` (<b>${pct}%</b>)` : ''}` : ''}. A normal season brings about <b>${full.toFixed(1)}"</b>.
+        ${big ? ` Biggest snow so far: ${big[1].toFixed(1)}" on ${new Date(big[0] + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})}.` : ''}${depth != null && depth >= 1 && !xmasLine ? ` <b>${depth}"</b> on the ground.` : ''}</div>
+      <div style="margin:8px 0 2px;height:14px;border-radius:7px;background:#ffffff12;position:relative;overflow:hidden;max-width:720px" title="Season so far vs. a normal full season">
+        <div style="position:absolute;left:0;top:0;bottom:0;width:${Math.min(100, sn / Math.max(full, 0.1) * 100)}%;background:linear-gradient(90deg,#74c0fc,#d0ebff)"></div>
+        <div style="position:absolute;top:0;bottom:0;left:${Math.min(100, nrmToDate / Math.max(full, 0.1) * 100)}%;width:2px;background:#ffb347"></div></div>
+      <div class="muted" style="font-size:12px;max-width:720px">Blue: snow so far · orange line: normal by today · full bar: a normal whole season (${full.toFixed(1)}")</div>
+      <div style="font-size:15px;margin-top:12px">${nxLine}</div>${xmasLine}
+      <div style="line-height:1.8;margin-top:10px;font-size:14px">${[ffLine, lfLine].filter(Boolean).map(x => `<div>${x}</div>`).join('')}</div>
+      <div class="chart" style="height:230px;margin-top:10px"><canvas id="${opt.id}SnCh"></canvas></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 24px;font-size:14px;margin-top:10px">
+        ${Z.most ? `<div>🏔️ Snowiest season: <b>${Z.most[1].toFixed(1)}"</b> (${Z.most[0]}–${String(Z.most[0] + 1).slice(2)})</div>` : ''}
+        ${Z.least ? `<div>🍂 Least snowy: <b>${f1(Z.least[1])}</b> (${Z.least[0]}–${String(Z.least[0] + 1).slice(2)})</div>` : ''}
+        ${Z.big.length ? `<div>📏 Biggest one-day snows: ${Z.big.map(([d, v]) => `<b>${v.toFixed(1)}"</b> ${new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric'})}`).join(' · ')}</div>` : ''}</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Snow seasons run July through June. ${esc(base.name)} records since ${base.from} (${Z.n} complete seasons). Normals are the ${base.nFrom}–${base.nTo} average. "White Christmas" = 1" or more on the ground Christmas morning. Source: NOAA via ACIS; forecast: NWS.</div>`;
+    const cv = document.getElementById(opt.id + 'SnCh');
+    if (cv && typeof Chart !== 'undefined') { if (twChart[opt.id + 'Sn']) twChart[opt.id + 'Sn'].destroy();
+      twChart[opt.id + 'Sn'] = new Chart(cv, {type: 'line', data: {labels, datasets: [
+        {label: `${seasonName} so far`, data: cum, borderColor: '#74c0fc', backgroundColor: '#74c0fc33', fill: true, borderWidth: 2, pointRadius: 0},
+        {label: 'Normal season', data: cumN, borderColor: '#ffb347', borderDash: [5, 4], borderWidth: 2, pointRadius: 0}]},
+        options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false}, plugins: {legend: {position: 'bottom', labels: {boxWidth: 12}},
+          title: {display: true, text: 'Snow piling up through the season (inches, October to May)', color: '#8ea0b4'}, tooltip: {callbacks: {label: c => c.parsed.y == null ? null : `${c.dataset.label}: ${c.parsed.y.toFixed(1)}"`}}},
+          scales: {x: {ticks: {maxTicksLimit: 9}}, y: {beginAtZero: true, title: {display: true, text: 'inches'}}}}}); }
+  }
+  const seasonLazy = (box, opt) => { if (!box) return; const go = () => seasonWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build this (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  seasonLazy(document.getElementById('snKC'), {id: 'snKC', lat: 38.85, lon: -94.87, tz: 'America/Chicago', name: 'Olathe', sid: 'MCIthr 9', sidName: 'Kansas City area',
+    periods: (typeof NWS !== 'undefined' && NWS.Olathe && NWS.Olathe.periods) || []});
 
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
@@ -2803,6 +2905,7 @@ const alertUnits = t => !isF || !t ? t : t
       outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       if ($('uShare')) $('uShare').onclick = () => shareCard({place: p.name, periods: d.periods, tz: d.tz});
       climoLazy($('uCl'), {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name, periods: d.periods});
+      seasonLazy($('uSn'), {id: 'uSn', lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name, periods: d.periods});
       stormWatch($('uSt'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       radarWidget($('uRd'), {id: 'rdU', lat: +p.lat, lon: +p.lon, tz: d.tz, zoom: 8, nowWx: wx, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]})
         .catch(e => { const b = $('uRd'); if (b) b.innerHTML = `<div class="muted">Couldn't load the radar (${esc(e.message)}).</div>`; });
