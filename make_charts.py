@@ -468,6 +468,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Radar &amp; rain timing</h2><div id="rdKC"></div></section>
 
+<section class="card c12"><h2>Rain totals: how much fell (Olathe &amp; Gardner)</h2><div id="rnKC"></div></section>
+
 <section class="card c12"><h2>7-day forecast</h2>
 <div style="margin-bottom:12px"><span id="fcBtns"></span> <button class="btn" id="fcShare" title="Share a picture of this forecast">📤 Share</button> <span class="muted" id="fcMeta" style="margin-left:8px"></span></div>
 <div id="fcDays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px"></div>
@@ -991,6 +993,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm outlook: next 3 days (${p.name})</h2><div id="uOl"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Radar &amp; rain timing: ${p.name}</h2><div id="uRd"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Rain totals: how much fell (${p.name})</h2><div id="uRn"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
         <div class="muted" style="margin-bottom:10px"><button class="btn" id="uShare" title="Share a picture of this forecast">📤 Share</button> National Weather Service (${d.office}) · updated ${ago(d.updated)}${d.stale ? ` · <b style="color:#ffb347">saved copy from ${ago(new Date(d.stale).toISOString())} (offline)</b>` : ''} · colored lines = model forecasts for this spot</div>
         <div id="uDays" class="fcdays" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${cards.map((c, i) => `<div class="day" data-i="${i}">
@@ -2689,6 +2692,92 @@ const alertUnits = t => !isF || !t ? t : t
     climo: {id: 'clKC', sid: 'MCIthr 9', lat: 38.85, lon: -94.87, tz: 'America/Chicago'},
     spcPts: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]}).catch(() => { });
 
+  // ---------- Rain totals (measured by gauges) ----------
+  // Daily rain/snow from every gauge near the place (CoCoRaHS volunteers, NWS co-op and airport stations) via NOAA ACIS.
+  const RAIN_COL = [[3, '#e64980'], [2, '#f03e3e'], [1, '#fd7e14'], [0.5, '#fcc419'], [0.25, '#2f9e44'], [0.1, '#51cf66'], [0.01, '#a9e34b'], [0.001, '#d8f5a2'], [0, '#495057']];
+  const rainCol = v => (RAIN_COL.find(([t]) => v >= t) || RAIN_COL[RAIN_COL.length - 1])[1];
+  const inch = v => v == null ? '—' : v === 0 ? '0"' : v < 0.01 ? 'a trace' : `${v.toFixed(2)}"`;
+  async function rainData(opt) {
+    const k = `tw_rain_${(+opt.lat).toFixed(2)}_${(+opt.lon).toFixed(2)}`, c = LS(k); if (c && Date.now() - c.t < 30 * 60e3) return c.d;
+    const today = new Date().toLocaleDateString('en-CA', {timeZone: opt.tz});
+    const box = [opt.lon - 0.55, opt.lat - 0.42, opt.lon + 0.55, opt.lat + 0.42].map(v => (+v).toFixed(2)).join(',');
+    const j = await acis('MultiStnData', {bbox: box, sdate: dayAdd(today, -30), edate: today, elems: 'pcpn,snow', meta: 'name,ll'}, 30000);
+    const d = {today, st: (j.data || []).filter(s => s.meta && s.meta.ll).map(s => ({n: s.meta.name, la: s.meta.ll[1], lo: s.meta.ll[0],
+      p: s.data.map(r => { const v = String(r[0]).trim(); return v === 'M' || v === '' ? null : v === 'S' ? 0 : av(v.replace(/[A-Z]$/, '')); }),
+      s: s.data.map(r => { const v = String(r[1]).trim(); return v === 'M' || v === '' ? null : v === 'S' ? 0 : av(v.replace(/[A-Z]$/, '')); })}))};
+    LS(k, {t: Date.now(), d}); return d;
+  }
+  async function rainWidget(box, opt) {
+    // opt: {id, tz, name, lat, lon, hourly}
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Collecting rain gauge reports…</div>';
+    let R; try { R = await rainData(opt); }
+    catch (e) { box.innerHTML = `<div class="muted">Couldn't get rain gauge reports (${esc(e.message)}). <a href="#" data-retry style="color:#74c0fc">Try again</a></div>`;
+      box.querySelector('[data-retry]').onclick = ev => { ev.preventDefault(); rainWidget(box, opt); }; return; }
+    const pt = [+opt.lat, +opt.lon], N = R.st[0] ? R.st[0].p.length : 0;
+    // the newest day most gauges have reported (morning reports cover the 24 hours before ~7 AM)
+    const reported = i => R.st.filter(s => s.p[i] != null).length;
+    const last = reported(N - 1) >= Math.max(3, reported(N - 2) * 0.4) ? N - 1 : N - 2;
+    const lastDate = dayAdd(R.today, last - (N - 1));
+    const PER = [['1', 'Last 24 hours', 1], ['3', '3 days', 3], ['7', '7 days', 7], ['30', '30 days', 30]];
+    let sel = LS('tw_rain_per') || '7', map = null, layer = null;
+    const total = (s, n, key = 'p') => { let t = 0; for (let i = last - n + 1; i <= last; i++) { const v = s[key][i]; if (v == null) return null; t += v; } return t; };
+    const draw = () => {
+      const n = (PER.find(p => p[0] === sel) || PER[2])[2];
+      const G = R.st.map(s => ({...s, km: kmBetween(pt, [s.la, s.lo]), tot: total(s, n), sn: total(s, n, 's')})).filter(s => s.tot != null).sort((a, b) => a.km - b.km);
+      const near = G.filter(s => s.km <= 25).slice(0, 8), use = near.length >= 2 ? near : G.slice(0, 4);
+      const w = use.map(s => 1 / Math.max(1, s.km) ** 2), est = use.length ? use.reduce((a, s, i) => a + s.tot * w[i], 0) / w.reduce((a, b) => a + b, 0) : null;
+      const snEst = use.filter(s => s.sn != null); const sn = snEst.length ? Math.max(...snEst.map(s => s.sn)) : 0;
+      const wettest = G.filter(s => s.km <= 40).sort((a, b) => b.tot - a.tot)[0];
+      const label = n === 1 ? `in the 24 hours ending about 7 AM ${new Date(lastDate + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', weekday: 'long'})}` : `in the last ${n} days`;
+      // watering advice (lawns need about 1" a week in the growing season)
+      const mo = +R.today.slice(5, 7), grow = mo >= 4 && mo <= 10;
+      const wk = (() => { const g = R.st.map(s => ({km: kmBetween(pt, [s.la, s.lo]), t: total(s, 7)})).filter(s => s.t != null && s.km <= 25); return g.length ? g.reduce((a, s) => a + s.t, 0) / g.length : null; })();
+      const coming = (opt.hourly || []).filter(h => Date.parse(h.time) > Date.now() && Date.parse(h.time) < Date.now() + 48 * 3600e3).reduce((a, h) => a + (h.qpf_in || 0), 0);
+      const water = !grow ? `🌱 Lawns are dormant this time of year, so they don't need watering. New trees and evergreens like a drink once a month on a dry day above freezing.`
+        : wk == null ? '' : coming >= 0.25 ? `🌱 About <b>${coming.toFixed(2)}"</b> of rain is forecast in the next 2 days, so <b>hold off on watering</b>.`
+        : wk >= 1 ? `🌱 About <b>${inch(wk)}</b> fell this week, which covers a lawn's 1" a week. <b>No need to water.</b>`
+        : `🌱 About <b>${inch(wk)}</b> fell this week; lawns need about 1". <b>Water about ${(1 - wk - coming).toFixed(1)}"</b>${coming >= 0.05 ? ` (after the ${coming.toFixed(2)}" in the forecast)` : ''}, ideally early in the morning.`;
+      // area average by day for the chart
+      const byDay = [...Array(30)].map((_, k) => { const i = last - 29 + k, v = G.filter(s => s.km <= 25).map(s => s.p[i]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; });
+      box.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">${PER.map(([k, t]) => `<button class="btn${k === sel ? ' on' : ''}" data-per="${k}">${t}</button>`).join('')}</div>
+        <div style="font-size:16px;line-height:1.55">${est == null ? `No gauges near ${esc(opt.name)} have complete reports for this period.`
+          : `💧 Around ${esc(opt.name)}: about <b style="font-size:19px">${inch(est)}</b> ${label}${sn >= 0.1 ? `, including up to <b>${sn.toFixed(1)}"</b> of snow` : ''}.`}
+          ${wettest && est != null && wettest.tot > est * 1.3 && wettest.tot >= 0.1 ? ` The highest nearby total: <b>${inch(wettest.tot)}</b> at ${esc(wettest.n)}.` : ''}
+          <span class="muted" style="font-size:13px">(${use.length} gauge${use.length === 1 ? '' : 's'} closest to you)</span></div>
+        ${water ? `<div style="margin-top:8px;font-size:15px">${water}</div>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:12px">
+          <div style="flex:1 1 420px;min-width:280px"><div id="${opt.id}RnMap" style="width:100%;aspect-ratio:4/3;border-radius:10px;border:1px solid var(--line);background:#0b1118"></div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:12px">${[['0', '#495057'], ['trace', '#d8f5a2'], ['.01', '#a9e34b'], ['.10', '#51cf66'], ['.25', '#2f9e44'], ['.50', '#fcc419'], ['1"', '#fd7e14'], ['2"', '#f03e3e'], ['3"+', '#e64980']]
+              .map(([t, c]) => `<span><span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:${c};vertical-align:-1px"></span> ${t}</span>`).join('')}</div></div>
+          <div style="flex:1 1 300px;min-width:260px"><div class="chart" style="height:250px"><canvas id="${opt.id}RnCh"></canvas></div></div></div>
+        <div class="muted" style="font-size:12px;margin-top:8px">Measured by rain gauges: CoCoRaHS volunteers, NWS co-op observers and airport stations. Most report once a day around 7 AM for the 24 hours before, so today's rain shows up tomorrow morning.
+          Only gauges with a report for every day of the period are counted. Source: NOAA via <a href="https://www.rcc-acis.org/" target="_blank" rel="noopener" style="color:#74c0fc">ACIS</a>; <a href="https://www.cocorahs.org/" target="_blank" rel="noopener" style="color:#74c0fc">join CoCoRaHS</a> to add your own backyard gauge.</div>`;
+      box.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { sel = b.dataset.per; LS('tw_rain_per', sel); draw(); });
+      const cv = document.getElementById(opt.id + 'RnCh');
+      if (cv && typeof Chart !== 'undefined') { if (twChart[opt.id + 'Rn']) twChart[opt.id + 'Rn'].destroy();
+        twChart[opt.id + 'Rn'] = new Chart(cv, {type: 'bar', data: {labels: byDay.map((_, k) => new Date(dayAdd(lastDate, k - 29) + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})),
+          datasets: [{label: 'Average of nearby gauges', data: byDay.map(v => v == null ? null : +v.toFixed(2)), backgroundColor: byDay.map((v, k) => k >= 30 - n ? '#4dabf7' : '#4dabf755')}]},
+          options: {maintainAspectRatio: false, plugins: {legend: {display: false}, title: {display: true, text: 'Daily rain, last 30 days (highlighted: the period you picked)', color: '#8ea0b4'},
+            tooltip: {callbacks: {label: c => c.parsed.y == null ? 'no reports' : `${c.parsed.y.toFixed(2)}" (average of gauges within 15 miles)`}}}, scales: {x: {ticks: {maxTicksLimit: 8}}, y: {beginAtZero: true, title: {display: true, text: 'inches'}}}}}); }
+      const el = document.getElementById(opt.id + 'RnMap'); if (!el || typeof L === 'undefined') return;
+      if (radarMaps['rn' + opt.id]) radarMaps['rn' + opt.id].destroy();
+      map = L.map(el, {attributionControl: false, minZoom: 7, maxZoom: 14}).setView(pt, 9);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+      map.createPane('labels'); map.getPane('labels').style.zIndex = 450; map.getPane('labels').style.pointerEvents = 'none';
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+      G.slice().sort((a, b) => a.tot - b.tot).forEach(s => L.circleMarker([s.la, s.lo], {radius: 7, color: '#0b1118', weight: 1, fillColor: rainCol(s.tot), fillOpacity: 0.95})
+        .bindTooltip(`<b>${inch(s.tot)}</b>${s.sn >= 0.1 ? ` (${s.sn.toFixed(1)}" snow)` : ''}<br>${esc(s.n)}`, {direction: 'top'}).addTo(map));
+      L.circleMarker(pt, {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1}).bindTooltip(esc(opt.name), {className: 'simlbl'}).addTo(map);
+      radarMaps['rn' + opt.id] = {map, stop() { }, destroy() { try { map.remove(); } catch (e) { } delete radarMaps['rn' + opt.id]; }};
+      setTimeout(() => { try { map.invalidateSize(); } catch (e) { } }, 60);
+    };
+    draw();
+  }
+  const rainLazy = (box, opt) => { if (!box) return; const go = () => rainWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build this (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  rainLazy(document.getElementById('rnKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner', lat: 38.85, lon: -94.87, hourly: (NWS.Olathe || {}).hourly || []});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -3023,6 +3112,7 @@ const alertUnits = t => !isF || !t ? t : t
       briefWidget($('uBr'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, places: [p.name], now: d.now, hourly: d.hourly, periods: d.periods,
         alerts: (d.alerts || []).map(a => ({title: a.event, until: a.ends})), climo: {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz},
         spcPts: [{name: p.name, lat: +p.lat, lon: +p.lon}]}).catch(() => { });
+      rainLazy($('uRn'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, hourly: d.hourly});
       historyLazy($('uSh'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       if ($('uShare')) $('uShare').onclick = () => shareCard({place: p.name, periods: d.periods, tz: d.tz});
@@ -3045,7 +3135,7 @@ const alertUnits = t => !isF || !t ? t : t
   }
   function select(id) {
     stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy(); if (stormCtl) stormCtl.stop();
-    Object.keys(radarMaps).filter(k => k.startsWith('olu') || k.startsWith('shu')).forEach(k => radarMaps[k].destroy());
+    Object.keys(radarMaps).filter(k => k.startsWith('olu') || k.startsWith('shu') || k.startsWith('rnu')).forEach(k => radarMaps[k].destroy());
     try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { }
     active = id; LS('tw_active', id); chips();
     if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); stormKC(); window.dispatchEvent(new Event('resize')); return; }

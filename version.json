@@ -1,6 +1,11 @@
 {
- "version": 5,
+ "version": 6,
  "notes": [
+  {
+   "v": 6,
+   "date": "2026-12-17",
+   "msg": "Rain totals from nearby gauges"
+  },
   {
    "v": 5,
    "date": "2026-12-17",
