@@ -466,6 +466,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Storm outlook: next 3 days (Olathe &amp; Gardner)</h2><div id="olKC"></div></section>
 
+<section class="card c12"><h2>What to wear (Olathe)</h2><div id="wrKC"></div></section>
+
 <section class="card c12"><h2>Radar &amp; rain timing</h2><div id="rdKC"></div></section>
 
 <section class="card c12"><h2>Rain totals: how much fell (Olathe &amp; Gardner)</h2><div id="rnKC"></div></section>
@@ -992,6 +994,7 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm outlook: next 3 days (${p.name})</h2><div id="uOl"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>What to wear: ${p.name}</h2><div id="uWr"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Radar &amp; rain timing: ${p.name}</h2><div id="uRd"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Rain totals: how much fell (${p.name})</h2><div id="uRn"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
@@ -2778,6 +2781,63 @@ const alertUnits = t => !isF || !t ? t : t
     if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
   rainLazy(document.getElementById('rnKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner', lat: 38.85, lon: -94.87, hourly: (NWS.Olathe || {}).hourly || []});
 
+  // ---------- What to wear ----------
+  // Clothing by feels-like temperature, wind, rain/snow and UV, in blocks through the day; frostbite / heat safety; dog-walk paw check.
+  const OUTFIT = [[95, '🩳', 'shorts and a breathable shirt', 'drink plenty of water'], [85, '🩳', 'shorts and a t-shirt', ''], [75, '👕', 't-shirt, shorts or light pants', ''],
+    [65, '👕', 't-shirt or light long sleeves', ''], [55, '🧥', 'long sleeves and a light jacket or hoodie', ''], [45, '🧥', 'a jacket or warm sweater', ''],
+    [33, '🧥', 'a warm coat', 'gloves are a good idea'], [20, '🧤', 'a heavy coat, hat and gloves', ''], [5, '🧣', 'a heavy coat, hat, gloves and scarf; layer up', ''],
+    [-999, '🥶', 'full winter gear; cover all skin', 'limit time outside']];
+  const outfitFor = f => OUTFIT.find(([t]) => f >= t);
+  async function wearWidget(box, opt) {
+    // opt: {id, tz, name, lat, lon, hourly}
+    if (!box) return;
+    const tz = opt.tz, now = Date.now(), H = (opt.hourly || []).filter(h => Date.parse(h.time) >= now - 3600e3 && Date.parse(h.time) < now + 24 * 3600e3);
+    if (!H.length) { box.innerHTML = '<div class="muted">No hourly forecast yet.</div>'; return; }
+    let uv = {}; try { const A = await Promise.race([airData(opt.lat, opt.lon), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 5000))]);
+      if (A.wx && A.wx.time) A.wx.time.forEach((t, i) => uv[new Date(t + 'Z').toISOString().slice(0, 13)] = A.wx.uv_index[i]); } catch (e) { }
+    const hr = h => +new Date(Date.parse(h.time)).toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24;
+    const feel = h => h.feels_f ?? h.temp_f, U = h => uv[new Date(Date.parse(h.time)).toISOString().slice(0, 13)];
+    // blocks: the rest of today and tonight, 3 hours each, only waking hours (6 AM - 11 PM)
+    const blocks = []; for (let i = 0; i < H.length; i += 3) { const g = H.slice(i, i + 3), h0 = hr(g[0]); if (h0 >= 23 || h0 < 6) continue; blocks.push(g); if (blocks.length >= 6) break; }
+    const card = g => { const fl = Math.min(...g.map(feel)), fh = Math.max(...g.map(feel)), o = outfitFor(fl), wind = Math.max(...g.map(h => h.gust_mph || h.wind_mph || 0)),
+        pop = Math.max(...g.map(h => h.pop || 0)), snow = g.some(h => /snow|flurr|sleet|wintry/i.test(h.short) || (h.snow_in || 0) > 0.05), ice = g.some(h => (h.ice_in || 0) > 0 || /freezing/i.test(h.short)),
+        u = Math.max(0, ...g.map(U).filter(v => v != null)), sunny = g.some(h => h.is_day && (h.sky ?? 50) < 60);
+      const add = []; if (pop >= 40 && !snow && !ice) add.push(['☂️', 'umbrella or rain jacket']); if (snow) add.push(['🥾', 'waterproof boots']);
+      if (ice) add.push(['🧊', 'shoes with good grip (icy spots)']); if (wind >= 25 && fl < 60) add.push(['💨', 'a wind-proof outer layer']);
+      if (u >= 6) add.push(['🧴', 'sunscreen']); if (u >= 3 && sunny) add.push(['🕶️', 'sunglasses']); if (o[3]) add.push(['➕', o[3]]);
+      const t0 = Date.parse(g[0].time), tmr = new Date(t0).toLocaleDateString('en-CA', {timeZone: tz}) !== new Date().toLocaleDateString('en-CA', {timeZone: tz}) ? 'Tomorrow ' : '', label = tmr + new Date(t0).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'}) + '–' + new Date(t0 + g.length * 3600e3).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'});
+      return {fl, fh, o, add, label, html: `<div style="border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#ffffff05">
+        <div class="muted" style="font-size:12px">${label}</div><div style="font-size:30px;line-height:1.2;margin:2px 0">${o[1]}${add.slice(0, 3).map(a => a[0]).join('')}</div>
+        <div style="font-size:14px"><b>${o[2].replace(/^\w/, c => c.toUpperCase())}</b>${add.length ? `<div style="margin-top:3px;font-size:13px">+ ${add.map(a => a[1]).join(', ')}</div>` : ''}</div>
+        <div class="muted" style="font-size:12px;margin-top:4px">Feels like ${Math.round(fl)}°${Math.round(fh) !== Math.round(fl) ? `–${Math.round(fh)}°` : ''}${wind >= 20 ? ` · gusts ${Math.round(wind)} mph` : ''}${pop >= 20 ? ` · ${pop}% rain/snow` : ''}${u >= 3 ? ` · UV ${Math.round(u)}` : ''}</div></div>`}; };
+    const C = blocks.map(card);
+    // headline: the coldest and warmest parts of the day
+    const first = C[0], warm = C.reduce((a, c) => c.fh > a.fh ? c : a, C[0] || null), swing = warm && first ? warm.fh - first.fl : 0;
+    const head = !C.length ? 'Check back in the morning for today\'s outfit.' : `<b>${first.label}:</b> ${first.o[2]} (feels like ${Math.round(first.fl)}°).` +
+      (warm && warm !== first && warm.o[2] !== first.o[2] ? ` <b>${warm.label.split('–')[0].replace(/^(\D*?)(\d)/, '$1around $2')}:</b> ${warm.o[2]} (feels like ${Math.round(warm.fh)}°).` : '') +
+      (swing >= 15 ? ` It changes ${Math.round(swing)}° through the day, so <b>dress in layers</b> you can take off.` : '');
+    // safety: frostbite (NWS wind chill chart) and heat
+    const minF = Math.min(...H.map(feel)), maxF = Math.max(...H.map(feel)), worstT = H.find(h => feel(h) === minF);
+    const frost = minF <= -48 ? 5 : minF <= -32 ? 10 : minF <= -18 ? 30 : null;
+    const safety = frost ? `<div style="border:2px solid #74c0fc;border-radius:12px;padding:10px 14px;margin-top:12px;background:#74c0fc14">🥶 <b>Frostbite danger:</b> wind chills down to <b>${Math.round(minF)}°</b> around ${new Date(Date.parse(worstT.time)).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'})} can freeze bare skin in about <b>${frost} minutes</b>. Cover ears, fingers and face; bring pets inside.</div>`
+      : minF <= 0 ? `<div style="border:1px solid #74c0fc;border-radius:12px;padding:10px 14px;margin-top:12px">🥶 Bitter cold (feels like ${Math.round(minF)}°): cover exposed skin; frostbite is possible with long exposure.</div>`
+      : maxF >= 103 ? `<div style="border:2px solid #ff6b6b;border-radius:12px;padding:10px 14px;margin-top:12px;background:#ff6b6b14">🥵 <b>Heat danger:</b> it will feel like <b>${Math.round(maxF)}°</b>. Wear loose, light-colored clothes, drink water often, take breaks in the shade or AC, and never leave kids or pets in a car.</div>`
+      : maxF >= 90 ? `<div style="border:1px solid #ffa94d;border-radius:12px;padding:10px 14px;margin-top:12px">🥵 Hot (feels like ${Math.round(maxF)}°): light clothes, a hat, and plenty of water.</div>` : '';
+    // dog walks: pavement heats ~ (sun height x clear sky) above the air; ice-melt salt and cold hurt paws too
+    const pave = h => { const el = sunEl(Date.parse(h.time), +opt.lat, +opt.lon); return el > 0 ? h.temp_f + 55 * Math.sin(el * Math.PI / 180) * (1 - 0.75 * (h.sky ?? 30) / 100) : h.temp_f; };
+    const day = H.filter(h => hr(h) >= 6 && hr(h) <= 21), hot = day.filter(h => pave(h) >= 125), cold = day.every(h => feel(h) <= 20);
+    const best = day.slice().sort((a, b) => Math.abs(feel(a) - 60) + (a.pop || 0) / 5 + (pave(a) >= 125 ? 99 : 0) - (Math.abs(feel(b) - 60) + (b.pop || 0) / 5 + (pave(b) >= 125 ? 99 : 0)))[0];
+    const dog = !day.length ? '' : `<div style="margin-top:12px;font-size:14px;line-height:1.6">🐕 <b>Dog walks:</b> ${hot.length ? `pavement gets hot enough to burn paws (about ${Math.round(Math.max(...hot.map(pave)))}°) from ${new Date(Date.parse(hot[0].time)).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'})} to ${new Date(Date.parse(hot[hot.length - 1].time) + 3600e3).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'})}. Walk on grass, or go early or late. If you can't hold the back of your hand on the pavement for 7 seconds, it's too hot. `
+      : cold ? 'keep walks short today. Wipe paws after walks on salted sidewalks, and small or short-haired dogs will be happier in a sweater. '
+      : 'pavement temperatures are paw-safe today. '}${best ? `Nicest time for a walk: <b>around ${new Date(Date.parse(best.time)).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'})}</b> (feels like ${Math.round(feel(best))}°${best.pop >= 20 ? `, ${best.pop}% rain` : ''}).` : ''}</div>`;
+    box.innerHTML = `<div style="font-size:16px;line-height:1.55;margin-bottom:10px">${head}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">${C.map(c => c.html).join('')}</div>${safety}${dog}
+      <div class="muted" style="font-size:12px;margin-top:8px">Based on the NWS hourly "feels like" temperature (wind chill or heat index), wind, rain/snow chances${Object.keys(uv).length ? ' and the UV index' : ''}. Frostbite times follow the NWS wind chill chart. Kids and older adults usually want one more layer than this.</div>`;
+  }
+  const wearLazy = (box, opt) => { if (!box) return; const go = () => wearWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build this (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  wearLazy(document.getElementById('wrKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe', lat: 38.8814, lon: -94.8191, hourly: (NWS.Olathe || {}).hourly || []});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -3112,6 +3172,7 @@ const alertUnits = t => !isF || !t ? t : t
       briefWidget($('uBr'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, places: [p.name], now: d.now, hourly: d.hourly, periods: d.periods,
         alerts: (d.alerts || []).map(a => ({title: a.event, until: a.ends})), climo: {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz},
         spcPts: [{name: p.name, lat: +p.lat, lon: +p.lon}]}).catch(() => { });
+      wearLazy($('uWr'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, hourly: d.hourly});
       rainLazy($('uRn'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, hourly: d.hourly});
       historyLazy($('uSh'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
