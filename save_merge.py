@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 LATEST = ROOT / ".latest_data"
-LIGHT = {"nws_forecast.json", "now_obs.json", "alerts_active.json", "alerts_state.json", "tw_forecasts.csv", "catchup_state.json"}
+LIGHT = {"nws_forecast.json", "now_obs.json", "alerts_active.json", "alerts_state.json", "tw_forecasts.csv", "catchup_state.json", "spc_outlook.json"}
 MERGE = {"alerts_state.json", "tw_forecasts.csv"}
 
 

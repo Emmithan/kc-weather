@@ -1,6 +1,11 @@
 {
- "version": 1,
+ "version": 2,
  "notes": [
+  {
+   "v": 2,
+   "date": "2026-12-17",
+   "msg": "Storm outlook for the next 3 days"
+  },
   {
    "v": 1,
    "date": "2026-12-16",

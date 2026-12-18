@@ -96,6 +96,7 @@ jobs:
             run simulate.py
           fi
           run alerts.py
+          run spc_outlook.py
           run tw_forecast.py
           # light (hourly) runs pick up any balloon/model data a heavy run saved while this one was going
           if [ "$LANE" = light ]; then run save_merge.py pull; fi

@@ -462,6 +462,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Storm mode (Olathe &amp; Gardner)</h2><div id="stKC"></div></section>
 
+<section class="card c12"><h2>Storm outlook: next 3 days (Olathe &amp; Gardner)</h2><div id="olKC"></div></section>
+
 <section class="card c12"><h2>Radar &amp; rain timing</h2><div id="rdKC"></div></section>
 
 <section class="card c12"><h2>7-day forecast</h2>
@@ -980,6 +982,7 @@ const alertUnits = t => !isF || !t ? t : t
       ${alerts ? `<section class="card c12" style="margin-bottom:20px"><h2>Alerts for ${p.name}</h2>${alerts}</section>` : ''}
       <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Storm outlook: next 3 days (${p.name})</h2><div id="uOl"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Radar &amp; rain timing: ${p.name}</h2><div id="uRd"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>7-day forecast: ${p.name}</h2>
         <div class="muted" style="margin-bottom:10px"><button class="btn" id="uShare" title="Share a picture of this forecast">📤 Share</button> National Weather Service (${d.office}) · updated ${ago(d.updated)}${d.stale ? ` · <b style="color:#ffb347">saved copy from ${ago(new Date(d.stale).toISOString())} (offline)</b>` : ''} · colored lines = model forecasts for this spot</div>
@@ -2268,6 +2271,108 @@ const alertUnits = t => !isF || !t ? t : t
   climoLazy(document.getElementById('clKC'), {id: 'clKC', lat: 38.85, lon: -94.87, tz: 'America/Chicago', name: 'Olathe', sid: 'MCIthr 9', sidName: 'Kansas City area',
     periods: (typeof NWS !== 'undefined' && NWS.Olathe && NWS.Olathe.periods) || []});
 
+  // ---------- Storm outlook (SPC days 1-3) ----------
+  // spc_outlook.json is downloaded from the Storm Prediction Center by the cloud every hour and published with the site.
+  const SPC_CAT = {
+    TSTM: {n: 0, name: 'Thunderstorms', c: '#c1e9c1', t: '#163d16', say: 'Thunderstorms are possible, but they are not expected to be severe.'},
+    MRGL: {n: 1, name: 'Marginal', c: '#66a366', t: '#fff', say: 'An isolated severe storm or two is possible: limited in how many, how long, or how strong.'},
+    SLGT: {n: 2, name: 'Slight', c: '#ffe066', t: '#3d3000', say: 'Scattered severe storms are possible: mostly short-lived and not widespread, but a few could be intense.'},
+    ENH: {n: 3, name: 'Enhanced', c: '#ffa366', t: '#3d1d00', say: 'Numerous severe storms are possible: more widespread and longer-lasting, with a few intense ones.'},
+    MDT: {n: 4, name: 'Moderate', c: '#e06666', t: '#fff', say: 'Widespread severe storms are likely: long-lived and intense. Have a plan for where you would shelter.'},
+    HIGH: {n: 5, name: 'High', c: '#ee99ee', t: '#3d003d', say: 'A major severe weather outbreak is expected: widespread, long-lived and particularly intense storms. Be ready to act on warnings.'},
+  };
+  const SPC_HAZ = {torn: ['🌪️', 'a tornado', 'Strong tornadoes (EF2+) possible'], hail: ['🧊', 'hail 1" or larger', 'Very large hail (2"+) possible'],
+    wind: ['💨', 'damaging winds (58+ mph)', 'Very strong gusts (75+ mph) possible'], prob: ['⚠️', 'severe weather', null], sigprob: ['⚠️', null, 'Significant severe weather possible']};
+  let spcCache = null;
+  const spcData = async () => { if (spcCache && Date.now() - spcCache.t < 10 * 60e3) return spcCache.j;
+    const r = await tfetch(`spc_outlook.json?t=${Math.floor(Date.now() / 300e3)}`, {}, 20000); if (!r.ok) throw new Error(`outlook file ${r.status}`);
+    const j = await r.json(); spcCache = {t: Date.now(), j}; return j; };
+  const spcAt = (feats, pt) => (feats || []).filter(f => kmToShape(f.g, pt) === 0);
+  const spcTime = (s, tz, o) => { if (!s || s.length < 12) return null; const d = new Date(Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12)));
+    return o ? d.toLocaleString('en-US', {timeZone: tz, ...o}) : d; };
+  const spcNear = (g, pt) => { let best = null; const cx = Math.cos(pt[0] * Math.PI / 180);
+    rings(g).forEach(r => r.forEach(([lo1, la1], i) => { const [lo2, la2] = r[(i + 1) % r.length];   // closest point on each edge
+      const ax = (lo1 - pt[1]) * cx, ay = la1 - pt[0], bx = (lo2 - pt[1]) * cx, by = la2 - pt[0], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0, la = la1 + (la2 - la1) * t, lo = lo1 + (lo2 - lo1) * t, km = kmBetween(pt, [la, lo]);
+      if (!best || km < best.km) best = {km, la, lo}; }));
+    if (!best) return null; const b = (Math.atan2((best.lo - pt[1]) * Math.cos(pt[0] * Math.PI / 180), best.la - pt[0]) * 180 / Math.PI + 360) % 360; return {km: best.km, dir: b}; };
+  const dirWord = b => ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'][Math.round(b / 45) % 8];
+  function spcDay(day, pts) {
+    // the highest risk and hazard chances that touch any of the points
+    const cats = pts.flatMap(pt => spcAt(day.cat, pt)).filter(f => SPC_CAT[f.p.LABEL]).sort((a, b) => SPC_CAT[b.p.LABEL].n - SPC_CAT[a.p.LABEL].n);
+    const cat = cats[0] ? cats[0].p.LABEL : null, lvl = cat ? SPC_CAT[cat].n : -1;
+    const haz = {}; Object.keys(SPC_HAZ).forEach(k => { if (!day[k]) return; const hit = pts.flatMap(pt => spcAt(day[k], pt));
+      const pct = Math.max(0, ...hit.map(f => parseFloat(f.p.LABEL)).filter(v => isFinite(v) && v < 1)) * 100, sig = hit.some(f => /SIGN/i.test(f.p.LABEL || ''));
+      if (pct || sig) haz[k] = {pct: Math.round(pct), sig}; });
+    // nearest higher category, if it's close
+    let near = null; (day.cat || []).filter(f => SPC_CAT[f.p.LABEL] && SPC_CAT[f.p.LABEL].n > Math.max(lvl, 0)).forEach(f => pts.forEach(pt => {
+      const n = spcNear(f.g, pt); if (n && n.km > 0 && n.km < 240 && (!near || SPC_CAT[f.p.LABEL].n > SPC_CAT[near.cat].n || (SPC_CAT[f.p.LABEL].n === SPC_CAT[near.cat].n && n.km < near.km)))
+        near = {...n, cat: f.p.LABEL}; }));
+    const anyF = (day.cat || [])[0] || ((day.prob || [])[0]); return {cat, lvl, haz, near, valid: anyF && anyF.p.VALID, expire: anyF && anyF.p.EXPIRE, issue: anyF && anyF.p.ISSUE};
+  }
+  async function outlookWidget(box, opt) {
+    // opt: {id, tz, name, points: [{name, lat, lon}]}
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Loading the storm outlook…</div>';
+    let J; try { J = await spcData(); }
+    catch (e) { box.innerHTML = `<div class="muted">The storm outlook isn't available right now${location.protocol === 'file:' ? ' (it loads on the live website)' : ''}. <a href="#" data-retry style="color:#74c0fc">Try again</a></div>`;
+      box.querySelector('[data-retry]').onclick = ev => { ev.preventDefault(); spcCache = null; outlookWidget(box, opt); }; return; }
+    const pts = opt.points.map(p => [+p.lat, +p.lon]), tz = opt.tz, today = new Date().toLocaleDateString('en-CA', {timeZone: tz});
+    const D = ['1', '2', '3'].map(k => J.days && J.days[k] ? {k, day: J.days[k], r: spcDay(J.days[k], pts)} : null).filter(Boolean);
+    if (!D.length) { box.innerHTML = '<div class="muted">No storm outlook has been downloaded yet.</div>'; return; }
+    // SPC days run 6 AM to 6 AM Central (12Z to 12Z); name each by the date it starts
+    const dayName = r => { const e = spcTime(r.expire, tz); if (!e) return ''; const cd = new Date(e.getTime() - 13 * 3600e3).toISOString().slice(0, 10);
+      const diff = Math.round((Date.parse(cd) - Date.parse(today)) / 864e5), hr = +new Date().toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24;
+      return diff < 0 ? 'Tonight' : diff === 0 ? (hr >= 18 ? 'Tonight' : 'Today') : diff === 1 ? 'Tomorrow' : new Date(cd + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', weekday: 'long'}); };
+    const badge = (cat, big) => { const S = cat ? SPC_CAT[cat] : null;
+      return S ? `<span style="display:inline-block;background:${S.c};color:${S.t};font-weight:800;border-radius:8px;padding:${big ? '6px 12px' : '2px 8px'};font-size:${big ? 18 : 13}px">${S.name}${S.n ? ` · ${S.n} of 5` : ''}</span>`
+        : `<span style="display:inline-block;background:#2b3a4a;color:#c9d4df;font-weight:700;border-radius:8px;padding:${big ? '6px 12px' : '2px 8px'};font-size:${big ? 18 : 13}px">No storms expected</span>`; };
+    let sel = Math.max(0, D.findIndex(x => x.r.lvl === Math.max(...D.map(y => y.r.lvl))));
+    const worst = D.reduce((a, x) => x.r.lvl > a.r.lvl ? x : a, D[0]);
+    const head = worst.r.lvl >= 1 ? `⚠️ <b>${dayName(worst.r)}</b> has ${/^[AEIOU]/.test(SPC_CAT[worst.r.cat].name) ? 'an' : 'a'} <b>${SPC_CAT[worst.r.cat].name.toLowerCase()} risk</b> (level ${worst.r.lvl} of 5) of severe storms for ${esc(opt.name)}.`
+      : worst.r.lvl === 0 ? `⛈️ Some thunderstorms are possible, but no severe storms are expected for ${esc(opt.name)} in the next 3 days.`
+      : `✅ No severe storms are expected for ${esc(opt.name)} in the next 3 days.`;
+    const card = (x, i) => { const r = x.r, S = r.cat ? SPC_CAT[r.cat] : null;
+      const hz = Object.entries(r.haz).map(([k, h]) => { const H = SPC_HAZ[k]; return [h.pct && H[1] ? `${H[0]} <b>${h.pct}%</b> chance of ${H[1]}` : '', h.sig && H[2] ? `<span style="color:#ff8787">⚫ ${H[2]}</span>` : ''].filter(Boolean).join('<br>'); }).filter(Boolean);
+      return `<div data-d="${i}" style="cursor:pointer;border:2px solid ${i === sel ? (S ? S.c : '#74c0fc') : 'var(--line)'};border-radius:12px;padding:12px 14px;background:${S ? S.c + '14' : '#ffffff05'}">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:17px">${dayName(r)}</b><span class="muted" style="font-size:12px">${spcTime(r.valid, tz, {month: 'short', day: 'numeric'}) || ''}</span></div>
+        <div style="margin:8px 0">${badge(r.cat, true)}</div>
+        <div style="font-size:14px;line-height:1.45">${S ? S.say : 'No thunderstorms are expected.'}</div>
+        ${hz.length ? `<div style="margin-top:8px;font-size:14px;line-height:1.6">${hz.join('<br>')}<div class="muted" style="font-size:11px">within 25 miles of you</div></div>` : ''}
+        ${r.near ? `<div class="muted" style="margin-top:8px;font-size:13px">${badge(r.near.cat)} begins about <b style="color:var(--text)">${Math.max(5, Math.round(r.near.km * 0.621 / 5) * 5)} miles ${dirWord(r.near.dir)}</b></div>` : ''}</div>`; };
+    const draw = () => {
+      const x = D[sel], r = x.r;
+      box.innerHTML = `<div style="font-size:16px;line-height:1.5;margin-bottom:10px">${head}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px">${D.map(card).join('')}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;align-items:flex-start">
+          <div style="flex:1 1 380px;min-width:280px"><div id="${opt.id}OlMap" style="width:100%;aspect-ratio:4/3;border-radius:10px;border:1px solid var(--line);background:#0b1118"></div>
+            <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">${Object.keys(SPC_CAT).map(k => badge(k)).join('')}</div></div>
+          <div style="flex:1 1 300px;min-width:260px;font-size:14px;line-height:1.55">
+            <div style="font-weight:700;margin-bottom:4px">${dayName(r)}: what forecasters are saying</div>
+            <div>${x.day.summary ? esc(x.day.summary === x.day.summary.toUpperCase() ? x.day.summary.charAt(0) + x.day.summary.slice(1).toLowerCase() : x.day.summary) : '<span class="muted">No summary.</span>'}</div>
+            <div class="muted" style="font-size:12px;margin-top:8px">Covers ${spcTime(r.valid, tz, {weekday: 'short', hour: 'numeric'}) || '?'} to ${spcTime(r.expire, tz, {weekday: 'short', hour: 'numeric'}) || '?'}. Issued ${spcTime(r.issue, tz, {weekday: 'short', hour: 'numeric', minute: '2-digit'}) || '?'}.</div></div></div>
+        <div class="muted" style="font-size:12px;margin-top:8px">From the NOAA <a href="https://www.spc.noaa.gov/products/outlook/" target="_blank" rel="noopener" style="color:#74c0fc">Storm Prediction Center</a>, checked ${J.fetched ? new Date(J.fetched.replace('Z', ':00Z')).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric', minute: '2-digit'}) : ''}.
+          "Within 25 miles" chances are for anywhere near you, not your exact spot. Tap a day to map it. Outlooks are for severe storms only; winter weather shows in Storm mode and the forecast.</div>`;
+      box.querySelectorAll('[data-d]').forEach(el => el.onclick = () => { sel = +el.dataset.d; draw(); });
+      const el = document.getElementById(opt.id + 'OlMap'); if (!el || typeof L === 'undefined') return;
+      if (radarMaps['ol' + opt.id]) radarMaps['ol' + opt.id].destroy();
+      const map = L.map(el, {attributionControl: false, zoomControl: true, minZoom: 3, maxZoom: 9}).setView(pts[0], 5);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+      map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+      const fs = (x.day.cat || []).filter(f => SPC_CAT[f.p.LABEL]).sort((a, b) => SPC_CAT[a.p.LABEL].n - SPC_CAT[b.p.LABEL].n);
+      fs.forEach(f => L.geoJSON(f.g, {style: {color: SPC_CAT[f.p.LABEL].c, weight: 1.5, fillColor: SPC_CAT[f.p.LABEL].c, fillOpacity: 0.35}}).bindTooltip(SPC_CAT[f.p.LABEL].name).addTo(map));
+      opt.points.forEach(p => L.circleMarker([+p.lat, +p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'}).bindTooltip(esc(p.name), {className: 'simlbl'}).addTo(map));
+      const risky = fs.filter(f => SPC_CAT[f.p.LABEL].n >= 1);
+      if (risky.length) { let b = L.geoJSON(risky[0].g).getBounds(); risky.forEach(f => b = b.extend(L.geoJSON(f.g).getBounds())); pts.forEach(p => b.extend(p)); map.fitBounds(b, {padding: [12, 12], maxZoom: 7}); }
+      radarMaps['ol' + opt.id] = {map, stop() { }, destroy() { try { map.remove(); } catch (e) { } delete radarMaps['ol' + opt.id]; }};
+      setTimeout(() => { try { map.invalidateSize(); } catch (e) { } }, 60);
+    };
+    draw();
+  }
+  outlookWidget(document.getElementById('olKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner',
+    points: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -2599,6 +2704,7 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       if ($('uShare')) $('uShare').onclick = () => shareCard({place: p.name, periods: d.periods, tz: d.tz});
       climoLazy($('uCl'), {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name, periods: d.periods});
       stormWatch($('uSt'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
@@ -2618,6 +2724,7 @@ const alertUnits = t => !isF || !t ? t : t
   }
   function select(id) {
     stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy(); if (stormCtl) stormCtl.stop();
+    Object.keys(radarMaps).filter(k => k.startsWith('olu')).forEach(k => radarMaps[k].destroy());
     active = id; LS('tw_active', id); chips();
     if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); stormKC(); window.dispatchEvent(new Event('resize')); return; }
     const p = places.find(q => q.id === id); if (p) show(p);
