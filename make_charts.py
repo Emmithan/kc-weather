@@ -456,6 +456,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="c12" id="alertBox" style="display:none"></section>
 
+<section class="card c12"><h2>Today's briefing (Olathe &amp; Gardner)</h2><div id="brKC"></div></section>
+
 <section class="card c12"><h2>Right now</h2>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px" id="nowCards"></div>
 </section>
@@ -984,6 +986,7 @@ const alertUnits = t => !isF || !t ? t : t
     const rel = d.rel ? `${d.rel.city}, ${d.rel.state}` : p.name;
     $('userArea').innerHTML = `
       ${alerts ? `<section class="card c12" style="margin-bottom:20px"><h2>Alerts for ${p.name}</h2>${alerts}</section>` : ''}
+      <section class="card c12" style="margin-bottom:20px"><h2>Today's briefing: ${p.name}</h2><div id="uBr"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm outlook: next 3 days (${p.name})</h2><div id="uOl"></div></section>
@@ -2066,6 +2069,7 @@ const alertUnits = t => !isF || !t ? t : t
         document.title = `${S.ic} ${top ? top.ev : 'Storm nearby'} · Timberwolf Wx`;
         window.twStormNow = top && top.a ? {places: [opt.name, ...top.who], event: top.ev, icon: S.ic, color: S.c === '#fab005' ? '#c99400' : S.c, until: end ? T(end) : ''} : null; }
       else { clearBar(); window.twStormNow = null; }
+      const sig = JSON.stringify(window.twStormNow); if (sig !== draw._sig) { draw._sig = sig; window.dispatchEvent(new Event('tw-storm')); }
       const nf = 'Notification' in window, on = LS('tw_storm_notify') === 1 && nf && Notification.permission === 'granted';
       const head = lv > 0 ? '' : `<div style="font-size:17px;margin-bottom:6px">✅ <b>All quiet.</b> No storm warnings or watches for ${esc(opt.name)} right now.</div>
         <div class="muted" style="font-size:13px;margin-bottom:10px">Storm mode turns on by itself when a tornado, severe thunderstorm, flood or winter storm warning or watch covers this spot, or a warned storm is headed this way.</div>`;
@@ -2570,6 +2574,121 @@ const alertUnits = t => !isF || !t ? t : t
   seasonLazy(document.getElementById('snKC'), {id: 'snKC', lat: 38.85, lon: -94.87, tz: 'America/Chicago', name: 'Olathe', sid: 'MCIthr 9', sidName: 'Kansas City area',
     periods: (typeof NWS !== 'undefined' && NWS.Olathe && NWS.Olathe.periods) || []});
 
+  // ---------- Daily briefing (+ read aloud) ----------
+  // A short "here's your day" written from the forecast data already on the page. No AI service: plain rules.
+  const climoCached = opt => { try { const sid = opt.sid || ((LS(`tw_climo_sid_${opt.id}`) || {}).s || {}).sid; if (!sid) return null;
+    return LS(`tw_climo2_${sid.replace(/\W/g, '_')}`) ? climoData(opt) : null; } catch (e) { return null; } };
+  const lower1 = s => (s || '').toLowerCase(), hr12 = (ms, tz) => new Date(ms).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'});
+  const sayIt = s => s.replace(/<[^>]+>/g, '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/(-?\d+)°/g, '$1 degrees').replace(/(\d)%/g, '$1 percent')
+    .replace(/\bmph\b/g, 'miles per hour').replace(/(\d(?:\.\d+)?)"/g, '$1 inches').replace(/\b1 inches/g, '1 inch').replace(/–/g, ' to ').replace(/\s+/g, ' ').trim();
+  async function briefWidget(box, opt) {
+    // opt: {id, tz, name, places: [names], now, hourly, periods, alerts: [{title, until}], climo: {...climo opt}, spcPts: [{name, lat, lon}]}
+    if (!box) return;
+    const tz = opt.tz, nowMs = Date.now(), H = (opt.hourly || []).filter(h => Date.parse(h.time) >= nowMs - 3600e3), P = (opt.periods || []).filter(q => Date.parse(q.start) > nowMs - 11 * 3600e3);
+    if (!P.length) { box.innerHTML = '<div class="muted">No forecast available for a briefing yet.</div>'; return; }
+    const hrNow = +new Date().toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24, today = new Date().toLocaleDateString('en-CA', {timeZone: tz});
+    let C = null, J = null;
+    const build = () => {
+      const S = [], add = (h, cls) => S.push({h, cls});
+      const dD = k => C && C.base.days[k] ? C.base.days[k] : null;
+      const vsN = (t, ds, lo) => { const d = dD(ds.slice(5)); if (!d || t == null) return ''; const n = lo ? d[5] : d[4]; if (n == null) return ''; const x = Math.round(t - n);
+        return Math.abs(x) <= 2 ? ' (about normal)' : ` (${Math.abs(x)}° ${x > 0 ? 'warmer' : 'colder'} than normal)`; };
+      add(`${hrNow < 12 ? 'Good morning' : hrNow < 17 ? 'Good afternoon' : 'Good evening'}! Here's your weather for ${new Date().toLocaleDateString('en-US', {timeZone: tz, weekday: 'long', month: 'long', day: 'numeric'})} in ${esc(opt.name)}.`);
+      // warnings first
+      const st = window.twStormNow && opt.places.some(n => window.twStormNow.places.includes(n)) ? window.twStormNow : null;
+      if (st) add(`${st.icon} <b>A ${esc(st.event.toLowerCase())} is in effect${st.until ? ` until ${st.until}` : ''}.</b> Check Storm mode for what to do right now.`, 'warn');
+      (opt.alerts || []).filter(a => !st || !new RegExp(st.event, 'i').test(a.title)).slice(0, 2).forEach(a =>
+        add(`⚠️ A <b>${esc(a.title)}</b> is in effect${a.until ? ` until ${new Date(a.until).toLocaleString('en-US', {timeZone: tz, weekday: 'short', hour: 'numeric', minute: '2-digit'})}` : ''}.`, 'warn'));
+      // now
+      const o = opt.now;
+      if (o && o.temp_f != null && nowMs - Date.parse(o.time) < 3 * 3600e3) {
+        const fl = o.feels_f != null && Math.abs(o.feels_f - o.temp_f) >= 4 ? `, but it feels like <b>${Math.round(o.feels_f)}°</b>` : '';
+        add(`Right now it's <b>${Math.round(o.temp_f)}°</b>${o.text ? ` and ${esc(lower1(o.text))}` : ''}${fl}${o.gust_mph >= 25 ? `, with gusts to ${Math.round(o.gust_mph)} mph` : ''}.`); }
+      // the next two periods
+      const p0 = P[0], p1 = P[1];
+      const pLine = (q, first) => { const ds = new Date(q.start).toLocaleDateString('en-CA', {timeZone: tz}), name = first && q.is_day ? (hrNow >= 12 ? 'This afternoon' : 'Today') : q.name;
+        const lds = q.is_day ? ds : dayAdd(ds, 1);
+        return `<b>${esc(name)}:</b> ${esc(lower1(q.short))}, ${q.is_day ? 'high' : 'low'} <b>${q.temp_f}°</b>${vsN(q.temp_f, q.is_day ? ds : lds, !q.is_day)}${q.pop >= 30 ? `, ${q.pop}% chance of precipitation` : ''}.`; };
+      add(pLine(p0, true)); if (p1) add(pLine(p1, false));
+      // precipitation timing, next 18 hours
+      const win = H.filter(h => Date.parse(h.time) < nowMs + 18 * 3600e3);
+      const wet = win.filter(h => (h.pop || 0) >= 40);
+      if (wet.length) { const a = Date.parse(wet[0].time), b = Date.parse(wet[wet.length - 1].time) + 3600e3;
+        const snow = wet.reduce((s, h) => s + (h.snow_in || 0), 0), qpf = wet.reduce((s, h) => s + (h.qpf_in || 0), 0), ice = wet.reduce((s, h) => s + (h.ice_in || 0), 0);
+        const kind = ice >= 0.01 ? 'Freezing rain' : snow >= 0.1 || wet.some(h => /snow/i.test(h.short)) ? (wet.some(h => /rain/i.test(h.short)) ? 'Rain and snow' : 'Snow') : wet.some(h => /storm/i.test(h.short)) ? 'Storms' : 'Rain';
+        const amt = snow >= 0.5 ? `, with around <b>${snow < 1 ? 'half an inch' : Math.round(snow) + '"'}</b> of snow` : ice >= 0.01 ? `, with up to ${ice.toFixed(2)}" of ice` : qpf >= 0.1 ? `, about ${qpf.toFixed(1)}" in all` : '';
+        add(`🌧️ <b>${kind}</b> is most likely ${a <= nowMs + 3600e3 ? 'now' : `from about ${hr12(a, tz)}`} until ${hr12(b, tz)}${amt}.`); }
+      else { const mx = Math.max(0, ...win.map(h => h.pop || 0)); add(mx >= 20 ? `A stray shower or flurry is possible (up to ${mx}% chance), but most of the next 18 hours look dry.` : `It should stay dry for the next 18 hours.`); }
+      const gust = Math.max(0, ...win.map(h => h.gust_mph || 0)); if (gust >= 30) add(`💨 It'll be windy, with gusts up to <b>${Math.round(gust)} mph</b>.`);
+      // the week ahead
+      const days = P.slice(2).filter(q => q.is_day), nights = P.slice(2).filter(q => !q.is_day);
+      if (days.length >= 3) { const warm = days.reduce((a, q) => q.temp_f > a.temp_f ? q : a), cold = days.reduce((a, q) => q.temp_f < a.temp_f ? q : a);
+        const wetD = P.slice(2).filter(q => (q.pop || 0) >= 50).sort((a, b) => b.pop - a.pop)[0], snowy = P.slice(2).find(q => /snow|flurr|sleet|wintry/i.test(q.short));
+        const bits = [`${esc(warm.name)} looks warmest (${warm.temp_f}°)`]; if (warm.temp_f - cold.temp_f >= 8) bits.push(`${esc(cold.name)} coldest (${cold.temp_f}°)`);
+        if (snowy) bits.push(`snow is possible ${esc(snowy.name)}`); else if (wetD) bits.push(`the best chance of rain is ${esc(wetD.name)} (${wetD.pop}%)`); else bits.push('no big rain chances');
+        add(`📅 <b>Looking ahead:</b> ${bits.join(', ')}.`); }
+      // severe outlook and records
+      if (J) { const D3 = ['1', '2', '3'].map(k => J.days && J.days[k] ? spcDay(J.days[k], opt.spcPts.map(p => [+p.lat, +p.lon])) : null).filter(r => r && r.lvl >= 1);
+        if (D3.length) { const w = D3.reduce((a, r) => r.lvl > a.lvl ? r : a); const nm = spcTime(w.expire, tz) ? new Date(spcTime(w.expire, tz).getTime() - 13 * 3600e3).toLocaleDateString('en-US', {timeZone: 'UTC', weekday: 'long'}) : 'soon';
+          add(`⛈️ Severe storms: ${w.lvl >= 3 ? '<b>' : ''}${nm} has a ${SPC_CAT[w.cat].name.toLowerCase()} risk (level ${w.lvl} of 5)${w.lvl >= 3 ? '</b>' : ''}. See the storm outlook for details.`, w.lvl >= 3 ? 'warn' : ''); } }
+      if (C) { const rec = P.filter(q => q.is_day).map(q => { const ds = new Date(q.start).toLocaleDateString('en-CA', {timeZone: tz}), d = dD(ds.slice(5)); return d && d[0] != null && q.temp_f >= d[0] - 2 ? {q, d} : null; }).find(Boolean);
+        if (rec) add(`🔥 ${esc(rec.q.name)}'s high of ${rec.q.temp_f}° could challenge the record of ${rec.d[0]}° (${rec.d[1][rec.d[1].length - 1]}).`); }
+      // what to bring
+      const next12 = H.filter(h => Date.parse(h.time) < nowMs + 12 * 3600e3), tips = [];
+      const minFeel = Math.min(...next12.map(h => h.feels_f ?? h.temp_f).filter(v => v != null));
+      if (isFinite(minFeel) && minFeel <= 20) tips.push('a heavy coat, hat and gloves'); else if (isFinite(minFeel) && minFeel <= 45) tips.push('a warm jacket');
+      if (next12.some(h => (h.pop || 0) >= 50 && !/snow/i.test(h.short))) tips.push('an umbrella');
+      if (next12.some(h => ((h.snow_in || 0) > 0.1 || (h.ice_in || 0) > 0) && (h.temp_f ?? 40) <= 33)) tips.push('extra time on the roads');
+      if (tips.length) add(`🎒 Bring ${tips.length > 1 ? tips.slice(0, -1).join(', ') + ' and ' + tips[tips.length - 1] : tips[0]}.`);
+      add(`That's your briefing from Timberwolf Wx.`, 'end');
+      return S;
+    };
+    const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+    let speaking = false;
+    const stop = () => { speaking = false; if (synth) synth.cancel(); box.querySelectorAll('[data-s]').forEach(e => e.style.background = ''); const b = box.querySelector('[data-say]'); if (b) b.textContent = '🔊 Listen'; };
+    const voices = () => (synth ? synth.getVoices() : []).filter(v => /^en(-|_|$)/i.test(v.lang));
+    const pickVoice = () => { const vs = voices(), saved = LS('tw_voice'); return vs.find(v => v.name === saved) ||
+      vs.find(v => /natural|neural|online/i.test(v.name) && /en-US/i.test(v.lang)) || vs.find(v => /Google US English|Samantha|Aria|Jenny|Zira/i.test(v.name)) || vs.find(v => /en-US/i.test(v.lang)) || vs[0]; };
+    const render = () => {
+      const S = build(), wasSpeaking = speaking;
+      box.innerHTML = `<div style="font-size:17px;line-height:1.65;max-width:900px">${S.map((s, i) => `<span data-s="${i}" style="border-radius:4px;transition:background .2s;${s.cls === 'warn' ? 'color:#ffa8a8;' : ''}">${s.h}</span>`).join(' ')}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px">
+          ${synth ? `<button class="btn" data-say style="font-size:15px;padding:7px 14px">🔊 Listen</button>
+          <select data-voice class="btn" style="max-width:220px;padding:6px" title="Voice"></select>
+          <select data-rate class="btn" style="padding:6px" title="Speed"><option value="0.85">Slower</option><option value="1">Normal speed</option><option value="1.15">Faster</option></select>` : ''}
+          <button class="btn" data-copy style="padding:7px 12px">📤 Share text</button>
+          <span class="muted" style="font-size:12px">Written automatically from the latest forecast${C ? ', normals' : ''}${J ? ' and storm outlook' : ''}.</span></div>`;
+      const say = box.querySelector('[data-say]'), vsel = box.querySelector('[data-voice]'), rsel = box.querySelector('[data-rate]');
+      if (vsel) { const fill = () => { const vs = voices(), cur = pickVoice(); vsel.innerHTML = vs.map(v => `<option${cur && v.name === cur.name ? ' selected' : ''}>${esc(v.name)}</option>`).join('') || '<option>Default voice</option>'; };
+        fill(); if (synth.onvoiceschanged !== undefined) synth.onvoiceschanged = fill; vsel.onchange = () => LS('tw_voice', vsel.value); }
+      if (rsel) { rsel.value = String(LS('tw_rate') || 1); rsel.onchange = () => LS('tw_rate', +rsel.value); }
+      if (say) say.onclick = () => { if (speaking) return stop(); speaking = true; say.textContent = '⏹ Stop'; synth.cancel();
+        const v = pickVoice(), rate = +(LS('tw_rate') || 1);
+        S.forEach((s, i) => { const u = new SpeechSynthesisUtterance(sayIt(s.h)); if (v) u.voice = v; u.lang = v ? v.lang : 'en-US'; u.rate = rate;   // one sentence at a time: highlights as it reads, and avoids Chrome's cut-off on long speech
+          u.onstart = () => { box.querySelectorAll('[data-s]').forEach(e => e.style.background = ''); const e = box.querySelector(`[data-s="${i}"]`); if (e) e.style.background = '#ffb34733'; };
+          u.onend = () => { if (i === S.length - 1) stop(); }; u.onerror = () => { if (i === S.length - 1) stop(); }; synth.speak(u); }); };
+      box.querySelector('[data-copy]').onclick = async () => { const txt = S.map(s => s.h.replace(/<[^>]+>/g, '')).join(' ');
+        try { if (navigator.share) { await navigator.share({title: `Timberwolf Wx briefing: ${opt.name}`, text: txt}); return; } } catch (e) { if (e.name === 'AbortError') return; }
+        try { await navigator.clipboard.writeText(txt); box.querySelector('[data-copy]').textContent = '✅ Copied'; } catch (e) { } };
+      if (wasSpeaking) stop();
+    };
+    render();
+    const onStorm = () => { if (!box.isConnected) return window.removeEventListener('tw-storm', onStorm); if (!speaking) render(); };
+    window.addEventListener('tw-storm', onStorm);              // a warning issued while the page is open goes to the top of the briefing
+    // add normals/records and the storm outlook when they're available (without holding up the briefing)
+    const extras = [];
+    const cp = opt.climo && climoCached(opt.climo); if (cp) extras.push(cp.then(x => { C = x; }).catch(() => { }));
+    extras.push(spcData().then(x => { J = x; }).catch(() => { }));
+    await Promise.race([Promise.all(extras), new Promise(r => setTimeout(r, 6000))]);
+    if (!speaking && box.isConnected) render();
+  }
+
+  briefWidget(document.getElementById('brKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe & Gardner', places: ['Olathe & Gardner', 'Olathe', 'Gardner'],
+    now: (typeof NOWOBS !== 'undefined' && NOWOBS.Olathe) || null, hourly: (NWS.Olathe || {}).hourly || [], periods: (NWS.Olathe || {}).periods || [],
+    alerts: ((ALERTS || {}).alerts || []).filter(a => a.source === 'National Weather Service').map(a => ({title: a.title, until: a.until})),
+    climo: {id: 'clKC', sid: 'MCIthr 9', lat: 38.85, lon: -94.87, tz: 'America/Chicago'},
+    spcPts: [{name: 'Olathe', lat: 38.8814, lon: -94.8191}, {name: 'Gardner', lat: 38.8108, lon: -94.9272}]}).catch(() => { });
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -2901,6 +3020,9 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      briefWidget($('uBr'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, places: [p.name], now: d.now, hourly: d.hourly, periods: d.periods,
+        alerts: (d.alerts || []).map(a => ({title: a.event, until: a.ends})), climo: {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz},
+        spcPts: [{name: p.name, lat: +p.lat, lon: +p.lon}]}).catch(() => { });
       historyLazy($('uSh'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       if ($('uShare')) $('uShare').onclick = () => shareCard({place: p.name, periods: d.periods, tz: d.tz});
@@ -2924,6 +3046,7 @@ const alertUnits = t => !isF || !t ? t : t
   function select(id) {
     stopAllRadars(); if (radarMaps.rdU) radarMaps.rdU.destroy(); if (stormCtl) stormCtl.stop();
     Object.keys(radarMaps).filter(k => k.startsWith('olu') || k.startsWith('shu')).forEach(k => radarMaps[k].destroy());
+    try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { }
     active = id; LS('tw_active', id); chips();
     if (id === 'kc') { $('userArea').style.display = 'none'; kcSections().forEach(s => s.style.display = ''); stormKC(); window.dispatchEvent(new Event('resize')); return; }
     const p = places.find(q => q.id === id); if (p) show(p);
