@@ -10,3 +10,7 @@ alerts_config.json
 .cloud_enabled
 collector_running.flag
 timberwolf_workflow.yml
+
+# Phone alert secrets (made by push_keys.py) and the alerts workflow copy
+push_secrets.txt
+alerts_workflow.yml

@@ -9,3 +9,4 @@ scipy
 matplotlib
 pillow
 requests
+pywebpush

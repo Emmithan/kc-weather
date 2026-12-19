@@ -458,6 +458,8 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Today's briefing (Olathe &amp; Gardner)</h2><div id="brKC"></div></section>
 
+<section class="card c12"><h2>Phone alerts (Olathe &amp; Gardner)</h2><div id="puKC"></div></section>
+
 <section class="card c12"><h2>Right now</h2>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:16px" id="nowCards"></div>
 </section>
@@ -3061,6 +3063,51 @@ const alertUnits = t => !isF || !t ? t : t
     if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
   skyLazy(document.getElementById('skKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe', lat: 38.8814, lon: -94.8191, hourly: (NWS.Olathe || {}).hourly || []});
 
+  // ---------- Phone alerts (web push) ----------
+  const PUSHCFG = __PUSHCFG__;
+  const PUSH_TOPICS = [['warnings', '🌪️ Warnings', 'tornado, severe storm, flash flood, winter storm, blizzard, ice'], ['watches', '🔶 Watches & advisories', 'tornado/severe watches, winter weather, wind chill, heat'],
+    ['morning', '☀️ Morning briefing', 'one message around 6–7 AM'], ['outlook', '⛈️ Storm outlook heads-up', 'when severe storms are a level 2+ risk today or tomorrow']];
+  const b64u = s => { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+  async function pushWidget(box) {
+    if (!box) return;
+    const web = location.protocol === 'https:' || location.hostname === 'localhost';
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    const say = h => { box.innerHTML = h; };
+    if (!PUSHCFG.public_key || !PUSHCFG.worker_url) return say('<div class="muted">🔔 Phone alerts are coming soon.</div>');
+    if (!web) return say('<div class="muted">🔔 Phone alerts work on the live website.</div>');
+    if (ios && !standalone) return say(`<div style="font-size:15px;line-height:1.6">🔔 <b>On iPhone, alerts need the app on your Home Screen.</b> In Safari tap <b>Share</b> → <b>Add to Home Screen</b>, open Timberwolf Wx from the new icon, and turn alerts on here.</div>`);
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return say('<div class="muted">🔔 This browser can\'t receive phone alerts. Try Chrome, Edge, Firefox, or Safari on an iPhone with the app added to the Home Screen.</div>');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription(), saved = LS('tw_push') || {}, msg = '';
+    const chosen = saved.topics || ['warnings', 'watches', 'morning', 'outlook'];
+    const post = (path, obj) => fetch(PUSHCFG.worker_url.replace(/\/$/, '') + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(obj)})
+      .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || r.status); return j; }));
+    const draw = () => { const on = !!sub && Notification.permission === 'granted', denied = Notification.permission === 'denied';
+      say(`<div style="font-size:15px;line-height:1.55;margin-bottom:8px">${on ? '✅ <b>Alerts are on for this device.</b> Pick what you want and tap Save.' : '🔔 Get alerts for <b>Olathe &amp; Gardner</b> on this device, even when the app is closed.'}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px 14px;margin-bottom:10px">${PUSH_TOPICS.map(([k, t, d]) => `<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" data-t="${k}" ${chosen.includes(k) ? 'checked' : ''} style="margin-top:4px;width:18px;height:18px"><span><b>${t}</b><br><span class="muted" style="font-size:12px">${d}</span></span></label>`).join('')}</div>
+        ${denied ? '<div style="color:#ffa8a8;margin-bottom:8px">Notifications are blocked for this site. Allow them in your browser or phone settings (site settings → Notifications), then reload.</div>' : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><button class="btn" data-go style="font-size:15px;padding:7px 14px" ${denied ? 'disabled' : ''}>${on ? '💾 Save choices' : '🔔 Turn on alerts'}</button>
+          ${on ? '<button class="btn" data-test>Show a test alert</button><button class="btn" data-off>Turn off</button>' : ''}<span data-msg style="font-size:13px">${msg}</span></div>
+        <div class="muted" style="font-size:12px;margin-top:8px">Warnings are checked every 5 minutes, so they can arrive a few minutes after NWS issues them: keep your phone's built-in <b>Emergency Alerts</b> on for instant tornado warnings. Only an anonymous push address from your browser is stored (no name, email or location). Added cities aren't covered yet.</div>`);
+      const m = t => { msg = t; const e = box.querySelector('[data-msg]'); if (e) e.innerHTML = t; };
+      const topics = () => [...box.querySelectorAll('[data-t]')].filter(c => c.checked).map(c => c.dataset.t);
+      box.querySelector('[data-go]').onclick = async () => {
+        const t = topics(); if (!t.length) return m('Pick at least one, or tap Turn off.');
+        try { m('Working…'); if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') { m(''); return draw(); }
+          if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64u(PUSHCFG.public_key)});
+          await post('/subscribe', {sub: sub.toJSON(), topics: t, places: ['kc']}); saved = {topics: t, on: true, ep: sub.endpoint}; LS('tw_push', saved);
+          msg = '✅ Saved.'; chosen.splice(0, chosen.length, ...t); draw(); }
+        catch (e) { m(`Couldn't turn on alerts (${esc(e.message)}). Try again in a minute.`); } };
+      const tb = box.querySelector('[data-test]'); if (tb) tb.onclick = () => { reg.showNotification('✅ Timberwolf Wx test alert', {body: 'This is what an alert looks like on this device.', icon: 'icons/icon-192.png', tag: 'test'}); m('Sent: check your notifications.'); };
+      const ob = box.querySelector('[data-off]'); if (ob) ob.onclick = async () => { try { const ep = sub.endpoint; await sub.unsubscribe(); sub = null; LS('tw_push', {topics: chosen, on: false}); await post('/unsubscribe', {endpoint: ep}).catch(() => { }); msg = 'Alerts are off.'; draw(); } catch (e) { m(esc(e.message)); } };
+    };
+    draw();
+    // keep the mailbox in sync if the browser renewed this device's push address
+    if (sub && saved.on && Notification.permission === 'granted' && saved.ep !== sub.endpoint) post('/subscribe', {sub: sub.toJSON(), topics: chosen, places: ['kc']}).then(() => LS('tw_push', {...saved, ep: sub.endpoint})).catch(() => { });
+  }
+  pushWidget(document.getElementById('puKC')).catch(e => { const b = document.getElementById('puKC'); if (b) b.innerHTML = `<div class="muted">Phone alerts couldn't start (${esc(e.message)}).</div>`; });
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -3829,6 +3876,7 @@ def build_dashboard(data: Path, stamps: list[str]):
     shell = (here / "app_shell.js").read_text(encoding="utf-8") if (here / "app_shell.js").exists() else ""
     html = (DASH_TEMPLATE.replace("__SKYJS__", sky.read_text(encoding="utf-8") if sky.exists() else "")
             .replace("__APPSHELL__", shell)
+            .replace("__PUSHCFG__", json.dumps(load_push_config()))
             .replace("__APPV__", str(ver["version"])).replace("__APPNOTES__", json.dumps(ver.get("notes", [])[:10]).replace("</", "<\\/"))
             .replace("__SUMMARY__", json.dumps(records(summ)))
             .replace("__SURFACE__", json.dumps(records(sfc)))
@@ -3864,6 +3912,15 @@ def build_dashboard(data: Path, stamps: list[str]):
         "icons": [{"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
                   {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
                   {"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}, indent=1), encoding="utf-8")
+
+
+def load_push_config() -> dict:
+    """push_config.json (made by push_keys.py): the public push key + the Cloudflare mailbox address. No secrets."""
+    try:
+        c = json.loads((Path(__file__).resolve().parent / "push_config.json").read_text())
+        return {"public_key": str(c.get("public_key", "")), "worker_url": str(c.get("worker_url", ""))}
+    except Exception:
+        return {"public_key": "", "worker_url": ""}
 
 
 def load_version() -> dict:

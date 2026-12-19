@@ -1,0 +1,44 @@
+name: Timberwolf alerts
+
+# Quick check for NWS warnings/watches every 5 minutes, sent as phone alerts (push_send.py).
+# Started every 5 minutes by cron-job.org (workflow_dispatch); GitHub's own schedule is a backup.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "alerts = normal check; test = send a test notification to every subscribed device"
+        required: false
+        default: alerts
+        type: choice
+        options: [alerts, test]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: timberwolf-alerts
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            push_send.py
+            push_config.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -q requests pywebpush
+      - name: Check alerts and notify
+        env:
+          VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
+          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+        run: python push_send.py "${{ inputs.mode || 'alerts' }}"
