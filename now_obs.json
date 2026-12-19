@@ -1,0 +1,35 @@
+{
+ "Olathe": {
+  "time": "2026-12-19T11:53:00+00:00",
+  "text": "",
+  "temp_f": 27,
+  "dewpoint_f": 25,
+  "feels_f": 19,
+  "rh": 92,
+  "wind_dir": 190.0,
+  "wind_mph": 8,
+  "gust_mph": null,
+  "vis_mi": 10.0,
+  "pressure_inhg": 30.0,
+  "raw": "KOJC 191153Z AUTO 19007KT 10SM CLR M03/M04 A3000 RMK AO2 SLP169 T10281039 11006 21033 56018",
+  "station": "KOJC",
+  "station_name": "Olathe / Johnson County Executive Airport"
+ },
+ "Gardner": {
+  "time": "2026-12-19T11:53:00+00:00",
+  "text": "Clear",
+  "temp_f": 26,
+  "dewpoint_f": 24,
+  "feels_f": 17,
+  "rh": 92,
+  "wind_dir": 180.0,
+  "wind_mph": 9,
+  "gust_mph": null,
+  "vis_mi": 10.0,
+  "pressure_inhg": 30.01,
+  "raw": "KIXD 191153Z 18008KT 10SM CLR M03/M04 A3001 RMK AO2 SLP172 T10331044 11011 21044 56018",
+  "station": "KIXD",
+  "station_name": "New Century AirCenter (Gardner)"
+ },
+ "_fetched": "2026-12-19T13:02:09.834749+00:00"
+}
