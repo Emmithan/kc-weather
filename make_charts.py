@@ -488,6 +488,10 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 
 <section class="card c12"><h2>Best time to… (Olathe)</h2><div id="plKC"><div class="muted">Finding the best times this week…</div></div></section>
 
+<section class="card c12"><h2>Garden &amp; lawn (Olathe)</h2><div id="gdKC"></div></section>
+
+<section class="card c12"><h2>Sky tonight (Olathe)</h2><div id="skKC"></div></section>
+
 <section class="card c12"><h2>Morning commute (Olathe &amp; Gardner)</h2><div id="scKC"><div class="muted">Checking morning-commute weather…</div></div></section>
 
 <section class="card c12"><h2>Air quality, UV &amp; pollen (Olathe)</h2><div id="aqKC"></div></section>
@@ -1012,6 +1016,8 @@ const alertUnits = t => !isF || !t ? t : t
       <section class="card c12" style="margin-bottom:20px"><h2>Timberwolf forecast: ${p.name}</h2><div id="uTw"><div class="muted">Building the Timberwolf forecast…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>How sure are we? (${p.name})</h2><div id="uCf"><div class="muted">Checking how much the models agree…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Best time to… (${p.name})</h2><div id="uPl"><div class="muted">Finding the best times this week…</div></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Garden &amp; lawn (${p.name})</h2><div id="uGd"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Sky tonight (${p.name})</h2><div id="uSk"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Morning commute (${p.name})</h2><div id="uSc"><div class="muted">Checking morning-commute weather…</div></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Air quality, UV &amp; pollen (${p.name})</h2><div id="uAq"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Today vs. normal &amp; records: ${p.name}</h2><div id="uCl"></div></section>
@@ -2838,6 +2844,223 @@ const alertUnits = t => !isF || !t ? t : t
     if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
   wearLazy(document.getElementById('wrKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe', lat: 38.8814, lon: -94.8191, hourly: (NWS.Olathe || {}).hourly || []});
 
+  // ---------- Garden & lawn ----------
+  // Freeze alerts for plants (NWS lows), soil temperature + evaporation (Open-Meteo), average frost dates (NOAA records), and the best days for lawn jobs.
+  const LAWN_MONTH = {1: 'Stay off frozen or frosty grass (it breaks and browns). Sharpen mower blades and service the mower for spring.',
+    2: 'Plan spring projects. Late in the month, pick up crabgrass preventer so it\'s ready when the soil warms.',
+    3: 'Put down crabgrass preventer when the soil reaches about 55° (about when forsythia and redbuds bloom). Rake out matted spots.',
+    4: 'Start mowing at 3 to 3½ inches, never cutting more than a third of the blade. A light feeding is fine; save the big feeding for fall.',
+    5: 'Keep mowing tall. Spot-spray broadleaf weeds on calm, dry days. Plant tomatoes and peppers once nights stay above 50°.',
+    6: 'Water deeply and less often (about 1" a week) early in the morning. Raise the mower if it turns hot and dry.',
+    7: 'Heat stress season: mow high, don\'t fertilize cool-season grass, and water early. Letting fescue go dormant in a drought is OK.',
+    8: 'Late August starts the best time of year to seed or overseed fescue and bluegrass (soil 60° to 70°). Core aerate before seeding.',
+    9: 'Prime time: seed, aerate, and give the biggest feeding of the year. Keep new seed moist with light daily watering.',
+    10: 'Second fall feeding. Mulch leaves with the mower instead of bagging. Keep mowing as long as the grass grows.',
+    11: 'Last feeding (winterizer) after the final mowing while grass is still green. Drain hoses and blow out sprinkler lines before hard freezes.',
+    12: 'Keep heavy leaf piles off the lawn. Water new trees once a month if the ground isn\'t frozen and it\'s been dry.'};
+  async function gardenData(lat, lon) {
+    const k = `tw_gdn2_${(+lat).toFixed(2)},${(+lon).toFixed(2)}`, c = LS(k); if (c && Date.now() - c.t < 60 * 60e3) return c.d;
+    const r = await tfetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=soil_temperature_6cm&daily=et0_fao_evapotranspiration,precipitation_sum,temperature_2m_min,temperature_2m_max,wind_speed_10m_max&past_days=7&forecast_days=8&temperature_unit=fahrenheit&precipitation_unit=inch&wind_speed_unit=mph&timezone=auto`, {}, 20000);
+    if (!r.ok) throw new Error(`forecast service ${r.status}`); const j = await r.json(); const d = {hourly: j.hourly, daily: j.daily, etIn: /inch/i.test((j.daily_units || {}).et0_fao_evapotranspiration || '')}; LS(k, {t: Date.now(), d}); return d;
+  }
+  async function gardenWidget(box, opt) {
+    // opt: {id, tz, name, lat, lon, periods, climo}
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Checking soil and frost conditions…</div>';
+    const [G, C] = await Promise.all([gardenData(opt.lat, opt.lon).catch(() => null), climoData(opt.climo).catch(() => null)]);
+    const tz = opt.tz, today = new Date().toLocaleDateString('en-CA', {timeZone: tz}), mo = +today.slice(5, 7), Z = C && C.base.season;
+    const md = (off, y) => new Date(Date.UTC(y || +today.slice(0, 4), 6, 1 + off, 12)).toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'});
+    const doy = ds => Math.round((Date.parse(ds) - Date.UTC(+ds.slice(0, 4), 6, 1)) / 864e5);     // days after July 1 (negative = spring)
+    // growing season: from about the average last spring freeze to the average first fall freeze
+    const lf = Z && Z.lf ? Z.lf.med - 365 : -82, ff = Z && Z.ff ? Z.ff.med : 115, t0 = doy(today);
+    const growing = t0 >= lf - 14 && t0 <= ff + 14, deep = !growing && (mo === 12 || mo <= 2);
+    // soil temperature (2.5 inches down), daily average
+    const soil = {}; if (G && G.hourly) G.hourly.time.forEach((t, i) => { const v = G.hourly.soil_temperature_6cm[i]; if (v == null) return; const d = t.slice(0, 10); (soil[d] = soil[d] || []).push(v); });
+    const sAvg = d => soil[d] && soil[d].length ? soil[d].reduce((a, b) => a + b, 0) / soil[d].length : null;
+    const sNow = sAvg(today), sWeek = sAvg(dayAdd(today, 7)) ?? sAvg(dayAdd(today, 6));
+    const milestones = [];
+    if (sNow != null) { if (mo >= 2 && mo <= 5) { if (sNow < 55 && sWeek >= 52) milestones.push('🌱 Soil is warming toward 55°: <b>put down crabgrass preventer this week</b> if you use it.'); else if (sNow >= 55 && mo <= 4) milestones.push('🌱 Soil is past 55°: crabgrass is starting to sprout, so preventer needs to be down now.'); }
+      if (mo >= 3 && mo <= 5 && sNow >= 40 && sNow < 60) milestones.push('🥬 Soil is right for cool-season vegetables (peas, lettuce, spinach, onions).');
+      if (mo >= 4 && mo <= 6 && sNow >= 60) milestones.push('🍅 Soil is warm enough (60°+) for tomatoes, peppers and squash, once frost is done.');
+      if (mo >= 8 && mo <= 10 && sNow >= 55 && sNow <= 72) milestones.push('🌾 Soil is in the sweet spot (55°–70°) for <b>seeding fescue or bluegrass</b>.'); }
+    // freezes in the next 7 nights (NWS)
+    const nights = (opt.periods || []).filter(q => !q.is_day && Date.parse(q.start) > Date.now() - 11 * 3600e3);
+    const cold = nights.filter(q => q.temp_f <= (growing ? 36 : 24)), worst = cold.reduce((a, q) => !a || q.temp_f < a.temp_f ? q : a, null);
+    let alert = '';
+    if (worst && growing) { const lv = worst.temp_f <= 28 ? ['hard freeze', '#4dabf7', 'It will kill most tender plants and vegetables. Harvest what you can, cover what you can\'t, and bring potted plants inside.']
+        : worst.temp_f <= 32 ? ['freeze', '#74c0fc', 'Cover tender plants with sheets or buckets (not plastic touching leaves) and bring potted plants inside.']
+        : ['frost', '#a5d8ff', 'Frost can form on clear, calm nights even above freezing. Cover tender plants and seedlings.'];
+      alert = `<div style="border:2px solid ${lv[1]};border-radius:12px;padding:10px 14px;margin-bottom:10px;background:${lv[1]}14">🥶 <b>${lv[0][0].toUpperCase() + lv[0].slice(1)} possible ${esc(worst.name)}</b> (low ${worst.temp_f}°)${cold.length > 1 ? `, and ${cold.length - 1} more cold night${cold.length > 2 ? 's' : ''} this week` : ''}. ${lv[2]}</div>`; }
+    else if (worst && worst.temp_f <= 20) alert = `<div style="border:1px solid #74c0fc;border-radius:12px;padding:10px 14px;margin-bottom:10px">🧊 Hard freeze ${esc(worst.name)} (low ${worst.temp_f}°): plants are dormant, but disconnect garden hoses and make sure outdoor faucets and sprinkler lines are drained.</div>`;
+    // frost dates
+    const frost = Z && Z.lf && Z.ff ? (() => { const spring = md(Z.lf.med), fall = md(Z.ff.med), len = Z.ff.med - (Z.lf.med - 365);
+      let note = ''; if (t0 < lf && t0 > lf - 120) note = ` · last frost usually in about <b>${lf - t0} days</b>; plant tomatoes about 2 weeks after that`;
+      else if (t0 > 0 && t0 < ff && ff - t0 < 90) note = ` · first frost usually in about <b>${ff - t0} days</b>`;
+      return `📆 Average last spring frost: <b>${spring}</b> · first fall frost: <b>${fall}</b> · growing season about ${len} days${note}.`; })() : '';
+    // best days for lawn jobs, next 7 days (Open-Meteo daily)
+    let jobs = '';
+    if (G && G.daily && growing) { const D = G.daily, i0 = D.time.indexOf(today); const rows = [];
+      for (let i = Math.max(0, i0); i < Math.min(D.time.length, i0 + 7); i++) {
+        const rain = D.precipitation_sum[i] || 0, prev = i > 0 ? D.precipitation_sum[i - 1] || 0 : 0, next2 = (D.precipitation_sum[i + 1] || 0) + (D.precipitation_sum[i + 2] || 0);
+        const hi = D.temperature_2m_max[i], lo = D.temperature_2m_min[i], wind = D.wind_speed_10m_max[i];
+        const mow = rain < 0.05 && prev < 0.25 && hi >= 50 && hi <= 92, feed = rain < 0.1 && next2 >= 0.1 && next2 <= 0.75 && hi < 88 && lo > 35, spray = rain < 0.02 && (D.precipitation_sum[i + 1] || 0) < 0.05 && wind < 12 && hi >= 60 && hi <= 85;
+        rows.push({ds: D.time[i], mow, feed, spray, rain, hi}); }
+      const dn = ds => ds === today ? 'Today' : new Date(ds + 'T12:00:00Z').toLocaleDateString('en-US', {timeZone: 'UTC', weekday: 'short'});
+      const ck = v => v ? '<span style="color:#51cf66;font-weight:800">✓</span>' : '<span class="muted">·</span>';
+      jobs = `<div style="overflow-x:auto;margin-top:10px"><table style="min-width:480px"><tr><th style="text-align:left">Best days for…</th>${rows.map(r => `<th>${dn(r.ds)}</th>`).join('')}</tr>
+        <tr><td style="text-align:left">✂️ Mowing <span class="muted" style="font-size:11px">(dry grass)</span></td>${rows.map(r => `<td>${ck(r.mow)}</td>`).join('')}</tr>
+        <tr><td style="text-align:left">🌾 Fertilizing <span class="muted" style="font-size:11px">(light rain after to soak it in)</span></td>${rows.map(r => `<td>${ck(r.feed)}</td>`).join('')}</tr>
+        <tr><td style="text-align:left">🧪 Weed spray <span class="muted" style="font-size:11px">(calm, dry, 60°–85°)</span></td>${rows.map(r => `<td>${ck(r.spray)}</td>`).join('')}</tr>
+        <tr><td style="text-align:left" class="muted">Rain · high</td>${rows.map(r => `<td class="muted" style="font-size:12px">${r.rain >= 0.01 ? r.rain.toFixed(2) + '"' : '–'} · ${Math.round(r.hi)}°</td>`).join('')}</tr></table></div>`; }
+    // water balance (growing season): evaporation from grass vs rain, last 7 days
+    let water = '';
+    if (G && G.daily && growing) { const D = G.daily, i0 = D.time.indexOf(today); let et = 0, pr = 0; for (let i = Math.max(0, i0 - 7); i < i0; i++) { et += (D.et0_fao_evapotranspiration[i] || 0) / (G.etIn ? 1 : 25.4); pr += D.precipitation_sum[i] || 0; }
+      const gap = et - pr; water = `<div style="margin-top:10px">💧 <b>Water balance, last 7 days:</b> lawns lost about ${et.toFixed(2)}" to heat and wind and got about ${pr.toFixed(2)}" of rain${gap > 0.4 ? `, a shortfall of <b>${gap.toFixed(1)}"</b>. Water deeply (about ${Math.min(1, gap).toFixed(1)}") early in the morning.` : gap > 0 ? '. Close to even; no extra water needed yet.' : '. Plenty of moisture; no need to water.'}</div>`; }
+    box.innerHTML = `${alert}
+      <div style="font-size:16px;line-height:1.55">${growing ? '🌿 <b>Growing season.</b>' : deep ? '😴 <b>Plants and lawns are dormant</b> for the winter.' : t0 < 0 ? `🌱 <b>Early spring:</b> lawns are waking up, but frost is still likely until about ${md(Z && Z.lf ? Z.lf.med : 290)}.` : '🍂 <b>Late fall:</b> lawns are slowing down for the winter.'}
+        ${sNow != null ? ` Soil 2½" down is about <b>${Math.round(sNow)}°</b>${sWeek != null ? `, heading to ${Math.round(sWeek)}° in a week` : ''}.` : ''}</div>
+      ${milestones.length ? `<div style="margin-top:8px;line-height:1.7">${milestones.join('<br>')}</div>` : ''}
+      ${frost ? `<div style="margin-top:8px;font-size:14px">${frost}</div>` : ''}
+      ${jobs}${water}
+      <div style="margin-top:12px;font-size:14px;line-height:1.55"><b>This month for fescue and bluegrass lawns:</b> ${LAWN_MONTH[mo]}</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Freeze lows: NWS forecast. Soil temperature, evaporation and the 7-day job planner: Open-Meteo forecast model. Frost dates: the median from ${C ? esc(C.base.name) + ' records' : 'NOAA records'}. Monthly tips are typical for cool-season lawns in the central U.S.; warm-season grasses (zoysia, Bermuda) green up later and are fed in summer instead.</div>`;
+  }
+  const gardenLazy = (box, opt) => { if (!box) return; const go = () => gardenWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build this (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  gardenLazy(document.getElementById('gdKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe', lat: 38.8814, lon: -94.8191, periods: (NWS.Olathe || {}).periods || [],
+    climo: {id: 'clKC', sid: 'MCIthr 9', lat: 38.85, lon: -94.87, tz: 'America/Chicago'}});
+
+  // ---------- Sky tonight ----------
+  // Sun, moon, planets and eclipses: Astronomy Engine. Space station passes: satellite.js with the orbit the cloud saves
+  // hourly (sky_data.json, which also has NOAA's Kp aurora forecast). Clouds: NWS hourly sky cover. Libraries load only when needed.
+  const SKY_LIBS = ['https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js', 'https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js'];
+  const loadJs = src => new Promise((ok, no) => { if (document.querySelector(`script[src="${src}"]`)) { const t = setInterval(() => { if (src.includes('astronomy') ? window.Astronomy : window.satellite) { clearInterval(t); ok(); } }, 50); setTimeout(() => { clearInterval(t); ok(); }, 15000); return; }
+    const s = document.createElement('script'); s.src = src; s.async = true; s.onload = ok; s.onerror = () => no(new Error('couldn\'t load ' + src.split('/')[4])); document.head.appendChild(s); });
+  const SHOWERS = [['Quadrantids', '01-03', 110, 6], ['Lyrids', '04-22', 18, 5], ['Eta Aquariids', '05-06', 20, 8], ['Perseids', '08-12', 100, 12], ['Draconids', '10-08', 10, 2],
+    ['Orionids', '10-21', 20, 7], ['Leonids', '11-17', 15, 6], ['Geminids', '12-14', 150, 6], ['Ursids', '12-22', 10, 3]];
+  const MOON_NAMES = ['Wolf', 'Snow', 'Worm', 'Pink', 'Flower', 'Strawberry', 'Buck', 'Sturgeon', 'Harvest', 'Hunter\'s', 'Beaver', 'Cold'];
+  const CMP = d => ['north', 'north-northeast', 'northeast', 'east-northeast', 'east', 'east-southeast', 'southeast', 'south-southeast', 'south', 'south-southwest', 'southwest', 'west-southwest', 'west', 'west-northwest', 'northwest', 'north-northwest'][Math.round(((d % 360) + 360) % 360 / 22.5) % 16];
+  const CMP8 = d => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((d % 360) + 360) % 360 / 45) % 8];
+  const phaseOf = deg => deg < 6 || deg >= 354 ? ['🌑', 'New moon'] : deg < 84 ? ['🌒', 'Waxing crescent'] : deg < 96 ? ['🌓', 'First quarter'] : deg < 174 ? ['🌔', 'Waxing gibbous'] : deg < 186 ? ['🌕', 'Full moon']
+    : deg < 264 ? ['🌖', 'Waning gibbous'] : deg < 276 ? ['🌗', 'Last quarter'] : ['🌘', 'Waning crescent'];
+  let skyJson = null;
+  const skyData = () => skyJson || (skyJson = tfetch(`sky_data.json?t=${Math.floor(Date.now() / 1800e3)}`, {}, 15000).then(r => r.ok ? r.json() : null).catch(() => null));
+  // where the station is, whether it's in sunlight, and the sun's height for the observer
+  function issPasses(tle, lat, lon, days = 5) {
+    const S = window.satellite, A = window.Astronomy; if (!S || !tle) return [];
+    const rec = S.twoline2satrec(tle.l1, tle.l2), gd = {latitude: lat * Math.PI / 180, longitude: lon * Math.PI / 180, height: 0.3}, obs = new A.Observer(lat, lon, 300);
+    const look = t => { const p = S.propagate(rec, t); if (!p || !p.position) return null; const la = S.ecfToLookAngles(gd, S.eciToEcf(p.position, S.gstime(t)));
+      return {el: la.elevation * 180 / Math.PI, az: la.azimuth * 180 / Math.PI, pos: p.position}; };
+    const sunlit = (t, pos) => { const v = A.GeoVector('Sun', t, true), n = Math.hypot(v.x, v.y, v.z), s = [v.x / n, v.y / n, v.z / n], r = [pos.x, pos.y, pos.z], pr = r[0] * s[0] + r[1] * s[1] + r[2] * s[2];
+      return pr > 0 || Math.hypot(r[0] - pr * s[0], r[1] - pr * s[1], r[2] - pr * s[2]) > 6371; };
+    const sunAlt = t => { const e = A.Equator('Sun', t, obs, true, true); return A.Horizon(t, obs, e.ra, e.dec, 'normal').altitude; };
+    const out = []; let cur = null; const t0 = Date.now(), step = 20e3;
+    for (let ms = t0; ms < t0 + days * 864e5; ms += step) {
+      const t = new Date(ms), L = look(t); if (!L) continue;
+      if (L.el >= 10) { const vis = sunlit(t, L.pos) && sunAlt(t) < -6;
+        if (!cur) cur = {start: ms, az0: L.az, max: L.el, tMax: ms, azMax: L.az, vis: false, visStart: null, visEnd: null};
+        if (L.el > cur.max) { cur.max = L.el; cur.tMax = ms; cur.azMax = L.az; }
+        if (vis) { cur.vis = true; if (!cur.visStart) { cur.visStart = ms; cur.azVis0 = L.az; } cur.visEnd = ms; cur.azVis1 = L.az; }
+        cur.end = ms; cur.az1 = L.az; }
+      else if (cur) { if (cur.vis) out.push(cur); cur = null; if (out.length >= 6) break; } }
+    return out;
+  }
+  async function skyWidget(box, opt) {
+    // opt: {id, tz, name, lat, lon, hourly}
+    if (!box) return;
+    box.innerHTML = '<div class="muted">Working out tonight\'s sky…</div>';
+    try { await Promise.all(SKY_LIBS.map(loadJs)); } catch (e) { if (!window.Astronomy) { box.innerHTML = `<div class="muted">Couldn't load the astronomy tools (${esc(e.message)}). <a href="#" data-retry style="color:#74c0fc">Try again</a></div>`;
+      box.querySelector('[data-retry]').onclick = ev => { ev.preventDefault(); skyWidget(box, opt); }; return; } }
+    const A = window.Astronomy, tz = opt.tz, lat = +opt.lat, lon = +opt.lon, obs = new A.Observer(lat, lon, 300), now = new Date();
+    const T = d => d ? d.toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric', minute: '2-digit'}) : '—';
+    const DT = d => d ? d.toLocaleString('en-US', {timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? {year: 'numeric'} : {}), hour: 'numeric', minute: '2-digit'}) : '—';
+    const yNow = new Date().getFullYear(), DD = d => d ? d.toLocaleDateString('en-US', {timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', ...(d.getFullYear() !== yNow ? {year: 'numeric'} : {})}) : '—';
+    const ev = (fn, ...a) => { try { const r = fn(...a); return r ? (r.date || r) : null; } catch (e) { return null; } };
+    // today's local midnight -> sun and twilight times
+    const midnight = new Date(now.getTime() - ((+now.toLocaleString('en-US', {timeZone: tz, hour: 'numeric', hour12: false}) % 24) * 3600e3 + now.getMinutes() * 60e3));
+    const sunrise = ev(A.SearchRiseSet, 'Sun', obs, +1, midnight, 1), sunset = ev(A.SearchRiseSet, 'Sun', obs, -1, midnight, 1);
+    const goldAm = sunrise && ev(A.SearchAltitude, 'Sun', obs, +1, sunrise, 1, 6), goldPm = sunset && ev(A.SearchAltitude, 'Sun', obs, -1, new Date(sunset.getTime() - 4 * 3600e3), 1, 6);
+    const civil = sunset && ev(A.SearchAltitude, 'Sun', obs, -1, sunset, 1, -6), dark = sunset && ev(A.SearchAltitude, 'Sun', obs, -1, sunset, 1, -18), dawn = dark && ev(A.SearchAltitude, 'Sun', obs, +1, dark, 1, -18);
+    const prevSet = ev(A.SearchRiseSet, 'Sun', obs, -1, new Date(midnight.getTime() - 864e5), 1), prevRise = ev(A.SearchRiseSet, 'Sun', obs, +1, new Date(midnight.getTime() - 864e5), 1);
+    const dayLen = sunrise && sunset ? (sunset - sunrise) / 60e3 : null, dayDiff = dayLen != null && prevSet && prevRise ? dayLen - (prevSet - prevRise) / 60e3 : null;
+    // moon
+    const ph = A.MoonPhase(now), illum = Math.round(A.Illumination('Moon', now).phase_fraction * 100), [mIc, mName] = phaseOf(ph);
+    const mRise = ev(A.SearchRiseSet, 'Moon', obs, +1, new Date(now.getTime() - 6 * 3600e3), 1.5), mSet = ev(A.SearchRiseSet, 'Moon', obs, -1, new Date(now.getTime() - 6 * 3600e3), 1.5);
+    let q = A.SearchMoonQuarter(now), nextFull = null, nextNew = null; for (let i = 0; i < 4; i++) { if (q.quarter === 2 && !nextFull) nextFull = q.time.date; if (q.quarter === 0 && !nextNew) nextNew = q.time.date; q = A.NextMoonQuarter(q); }
+    const fullName = nextFull ? MOON_NAMES[+nextFull.toLocaleDateString('en-US', {timeZone: tz, month: 'numeric'}) - 1] : '';
+    // the night: sunset (or now) to sunrise
+    const nStart = new Date(Math.max(now.getTime(), (civil || sunset || now).getTime())), nEnd = ev(A.SearchRiseSet, 'Sun', obs, +1, nStart, 1) || new Date(nStart.getTime() + 12 * 3600e3);
+    const altOf = (body, t) => { const e = A.Equator(body, t, obs, true, true); return A.Horizon(t, obs, e.ra, e.dec, 'normal'); };
+    const moonUpDark = []; for (let t = nStart.getTime(); t < nEnd.getTime(); t += 1800e3) moonUpDark.push(altOf('Moon', new Date(t)).altitude > 0);
+    // planets visible tonight
+    const planets = ['Venus', 'Jupiter', 'Mars', 'Saturn', 'Mercury'].map(b => { let best = null, first = null, last = null;
+      for (let t = nStart.getTime(); t <= nEnd.getTime(); t += 1800e3) { const d = new Date(t), h = altOf(b, d), sa = altOf('Sun', d).altitude;
+        if (h.altitude >= 10 && sa < -6) { if (!first) first = d; last = d; if (!best || h.altitude > best.alt) best = {alt: h.altitude, az: h.azimuth, t: d}; } }
+      const mag = A.Illumination(b, now).mag; return best && mag < 2 ? {b, best, first, last, mag} : null; }).filter(Boolean).sort((a, b) => a.mag - b.mag);
+    const brightW = m => m < -3 ? 'brilliant, brighter than anything but the moon' : m < -1.5 ? 'very bright' : m < 0.5 ? 'bright' : 'easy to see';
+    // clouds tonight (NWS hourly sky cover)
+    const nightH = (opt.hourly || []).filter(h => { const t = Date.parse(h.time); return t >= nStart.getTime() - 1800e3 && t <= nEnd.getTime() && h.sky != null; });
+    const avgSky = nightH.length ? nightH.reduce((a, h) => a + h.sky, 0) / nightH.length : null;
+    const skyWord = v => v == null ? '' : v < 20 ? 'clear' : v < 40 ? 'mostly clear' : v < 65 ? 'partly cloudy' : v < 85 ? 'mostly cloudy' : 'cloudy';
+    const clearH = nightH.filter(h => h.sky < 35), clouds = avgSky == null ? 'No cloud forecast for tonight.' : clearH.length === nightH.length ? `Skies look <b>${skyWord(avgSky)}</b> all night.`
+      : clearH.length === 0 ? `It looks <b>${skyWord(avgSky)}</b> tonight, not great for stargazing.`
+      : `<b>Clearest around ${T(new Date(Date.parse(clearH[0].time)))}${clearH.length > 1 ? `–${T(new Date(Date.parse(clearH[clearH.length - 1].time) + 3600e3))}` : ''}</b>; ${skyWord(avgSky)} on average.`;
+    const cloudBar = nightH.length ? `<div style="display:flex;gap:2px;margin-top:6px;max-width:720px">${nightH.map(h => `<div title="${T(new Date(Date.parse(h.time)))}: ${h.sky}% cloud" style="flex:1;height:18px;border-radius:3px;background:rgba(173,181,189,${0.08 + h.sky / 115})"></div>`).join('')}</div>
+      <div class="muted" style="display:flex;justify-content:space-between;font-size:11px;max-width:720px"><span>${T(new Date(Date.parse(nightH[0].time)))}</span><span>clouds through the night (darker = cloudier)</span><span>${T(new Date(Date.parse(nightH[nightH.length - 1].time)))}</span></div>` : '';
+    // meteor showers
+    const yr = +now.toLocaleDateString('en-US', {timeZone: tz, year: 'numeric'}), todayKey = now.toLocaleDateString('en-CA', {timeZone: tz});
+    const shower = SHOWERS.map(([n, md, zhr, w]) => [n, md, zhr, w, `${yr}-${md}`]).concat(SHOWERS.map(([n, md, zhr, w]) => [n, md, zhr, w, `${yr + 1}-${md}`]))
+      .map(([n, md, zhr, w, ds]) => ({n, zhr, w, ds, dd: Math.round((Date.parse(ds) - Date.parse(todayKey)) / 864e5)})).filter(s => s.dd >= -2).sort((a, b) => a.dd - b.dd)
+      .find(s => s.dd <= 45 || s.zhr >= 50) || null;
+    const shLine = shower ? (() => { const pk = new Date(shower.ds + 'T09:00:00Z'), mf = Math.round(A.Illumination('Moon', pk).phase_fraction * 100), rate = Math.round(shower.zhr * 0.6);
+      const when = shower.dd < 0 ? 'peaked ' + (shower.dd === -1 ? 'last night' : '2 nights ago') + ' (still worth a look)' : shower.dd === 0 ? '<b>peak tonight</b>' : shower.dd === 1 ? '<b>peak tomorrow night</b>' : `peak the night of ${new Date(Date.parse(shower.ds) - 864e5 + 12 * 3600e3).toLocaleDateString('en-US', {timeZone: 'UTC', month: 'short', day: 'numeric'})} (in ${shower.dd} days)`;
+      return `☄️ The <b>${shower.n}</b> ${when}: up to about ${rate} meteors an hour from a dark spot, best after midnight. The moon will be ${mf}% full${mf > 65 ? ', washing out the fainter ones' : mf > 30 ? ', which hides some fainter ones' : ', so dark skies help'}.`; })() : '';
+    // space station + aurora (from the cloud's sky_data.json)
+    const SD = await skyData();
+    let iss = []; try { if (SD && SD.tle && window.satellite) iss = issPasses(SD.tle, lat, lon); } catch (e) { iss = []; }
+    const issRows = iss.slice(0, 5).map(p => { const dur = Math.max(1, Math.round((p.visEnd - p.visStart) / 60e3)), br = p.max >= 50 ? 'very bright' : p.max >= 30 ? 'bright' : 'low, fainter';
+      return `<tr><td style="text-align:left;white-space:nowrap"><b>${DD(new Date(p.visStart))}</b></td><td><b>${T(new Date(p.visStart))}</b></td><td>${dur} min</td><td>${Math.round(p.max)}° up (${br})</td><td style="white-space:nowrap">${CMP8(p.azVis0)} → ${CMP8(p.azVis1)}</td></tr>`; }).join('');
+    const issSoon = iss.find(p => p.visStart - Date.now() < 24 * 3600e3);
+    const gm = Math.asin(Math.sin(lat * Math.PI / 180) * Math.sin(80.8 * Math.PI / 180) + Math.cos(lat * Math.PI / 180) * Math.cos(80.8 * Math.PI / 180) * Math.cos((lon + 72.8) * Math.PI / 180)) * 180 / Math.PI;
+    const needEye = Math.max(1, Math.min(9, (66 - gm) / 2)), needCam = Math.max(1, Math.min(9, (62 - gm) / 2));
+    const K = SD && SD.kp ? SD.kp.rows : [], kObs = K.filter(r => r.obs), kNow = kObs.length ? kObs[kObs.length - 1] : null, kNext = K.filter(r => !r.obs && Date.parse(r.t) > Date.now() - 3 * 3600e3 && Date.parse(r.t) < Date.now() + 72 * 3600e3);
+    const kMax = kNext.reduce((a, r) => !a || r.kp > a.kp ? r : a, null);
+    const aur = !K.length ? '' : (() => { const k = Math.max(kNow ? kNow.kp : 0, kMax ? kMax.kp : 0), when = kMax && kMax.kp >= (kNow ? kNow.kp : 0) ? ` around ${DT(new Date(kMax.t))}` : ' right now';
+      const lvl = k >= needEye ? `<b style="color:#69db7c">Good chance</b> of seeing the northern lights${when}: look low to the north from a dark spot.`
+        : k >= needCam ? `<b style="color:#ffd43b">Possible with a phone camera</b>${when}: aim north in night mode with a 3+ second exposure; it may be too faint for your eyes.`
+        : `Not expected. ${esc(opt.name)} usually needs a Kp of about ${needCam.toFixed(0)} or higher (a strong geomagnetic storm).`;
+      return `🌌 <b>Northern lights:</b> ${lvl} <span class="muted" style="font-size:12px">Kp now ${kNow ? kNow.kp.toFixed(1) : '?'}, highest forecast ${kMax ? kMax.kp.toFixed(1) : '?'} (NOAA scale 0–9).</span>`; })();
+    // eclipses
+    let lun = null; try { let e = A.SearchLunarEclipse(now); for (let i = 0; i < 8 && e; i++) { if (altOf('Moon', e.peak.date).altitude > 0) { lun = e; break; } e = A.NextLunarEclipse(e.peak); } } catch (x) { }
+    let sol = null; try { let e = A.SearchLocalSolarEclipse(now, obs); for (let i = 0; i < 12 && e; i++) { if (e.peak && e.peak.altitude > 0 && e.peak.time.date - now < 12 * 365 * 864e5) { sol = e; break; } e = A.NextLocalSolarEclipse(e.peak.time, obs); } } catch (x) { }
+    const ecl = [lun && `🌘 Next lunar eclipse you can see: <b>${esc(lun.kind)}</b>, ${DT(lun.peak.date)}`, sol && `🌞 Next solar eclipse here: <b>${esc(sol.kind)}</b>, ${DD(sol.peak.time.date)}${sol.kind === 'partial' && sol.obscuration ? ` (${Math.round(sol.obscuration * 100)}% of the sun covered)` : ''}. Never look at the sun without eclipse glasses.`].filter(Boolean);
+    // headline
+    const moonDown = moonUpDark.length && moonUpDark.every(x => !x), moonDownAt = mSet && mSet > nStart && mSet < nEnd ? mSet : null;
+    const issDay = issSoon ? (new Date(issSoon.visStart).toLocaleDateString('en-CA', {timeZone: tz}) === todayKey ? (new Date(issSoon.visStart).getTime() < (sunset || now).getTime() ? 'this morning' : 'tonight') : new Date(issSoon.visStart).getTime() < nEnd.getTime() ? 'early tomorrow' : 'tomorrow') : '';
+    const highlight = issSoon ? `🛰️ <b>The space station flies over ${issDay} at ${T(new Date(issSoon.visStart))}</b>, moving from the ${CMP(issSoon.azVis0)} to the ${CMP(issSoon.azVis1)}.`
+      : shower && shower.dd >= -1 && shower.dd <= 1 ? `☄️ <b>${shower.n} meteor shower ${shower.dd === 0 ? 'peaks tonight' : shower.dd === 1 ? 'peaks tomorrow night' : 'peaked last night'}.</b>` : planets[0] ? `🪐 <b>${planets[0].b}</b> is the brightest planet tonight.` : '';
+    const darkLine = dark ? `Fully dark from ${T(dark)} to ${T(dawn)}.` : '';
+    const stargaze = avgSky != null && avgSky < 40 ? (illum < 30 || moonDown ? ' <b>Great stargazing night.</b>' : moonDownAt ? ` Best stargazing after the moon sets at ${T(moonDownAt)}.` : ` The ${illum}% moon will brighten the sky.`) : '';
+    box.innerHTML = `<div style="font-size:16px;line-height:1.6">${highlight ? highlight + '<br>' : ''}🌙 ${clouds}${stargaze} ${darkLine}</div>${cloudBar}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin-top:12px">
+        <div style="border:1px solid var(--line);border-radius:12px;padding:12px 14px"><div style="font-weight:700;margin-bottom:4px">☀️ Sun</div>
+          <div style="line-height:1.8;font-size:14px">Sunrise <b>${T(sunrise)}</b> · Sunset <b>${T(sunset)}</b><br>Golden hour: until ${T(goldAm)} and from ${T(goldPm)}<br>
+          Daylight: ${dayLen ? `${Math.floor(dayLen / 60)} hr ${Math.round(dayLen % 60)} min` : '—'}${dayDiff != null ? ` <span class="muted">(${dayDiff >= 0 ? '+' : '−'}${Math.abs(dayDiff) < 1 ? Math.round(Math.abs(dayDiff) * 60) + ' sec' : Math.abs(dayDiff).toFixed(1) + ' min'} vs. yesterday)</span>` : ''}<br>Dark (stars out): ${T(civil)}</div></div>
+        <div style="border:1px solid var(--line);border-radius:12px;padding:12px 14px"><div style="font-weight:700;margin-bottom:4px">${mIc} Moon: ${mName}, ${illum}% lit</div>
+          <div style="line-height:1.8;font-size:14px">Rises ${T(mRise)} · Sets ${T(mSet)}<br>Next full moon (${esc(fullName)} Moon): <b>${DD(nextFull)}</b><br>Next new moon (darkest skies): ${DD(nextNew)}</div></div>
+        <div style="border:1px solid var(--line);border-radius:12px;padding:12px 14px"><div style="font-weight:700;margin-bottom:4px">🪐 Planets tonight</div>
+          <div style="line-height:1.6;font-size:14px">${planets.length ? planets.map(p => `<b>${p.b}</b> (${brightW(p.mag)}): visible ${T(p.first)}–${T(p.last)}, highest around ${T(p.best.t)} in the ${CMP(p.best.az)}`).join('<br>') : '<span class="muted">No bright planets well placed tonight.</span>'}</div></div></div>
+      ${iss.length ? `<div style="margin-top:12px"><div style="font-weight:700;margin-bottom:4px">🛰️ International Space Station passes you can see</div>
+        <div style="overflow-x:auto"><table style="min-width:440px"><tr><th style="text-align:left">Day</th><th>Starts</th><th>Visible</th><th>Highest</th><th>Moves</th></tr>${issRows}</table></div>
+        <div class="muted" style="font-size:12px">It looks like a bright, steady star moving quickly across the sky (no blinking). "45° up" is halfway between the horizon and straight overhead.</div></div>`
+        : SD && SD.tle ? '<div class="muted" style="margin-top:12px">🛰️ No visible space station passes in the next 5 days (it has to be dark here while the station is still in sunlight).</div>' : ''}
+      <div style="margin-top:12px;line-height:1.7;font-size:14px">${[shLine, aur, ...ecl].filter(Boolean).map(x => `<div>${x}</div>`).join('')}</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Sun, moon, planets and eclipses: <a href="https://github.com/cosinekitty/astronomy" target="_blank" rel="noopener" style="color:#74c0fc">Astronomy Engine</a>. Station orbit: CelesTrak, updated hourly. Aurora: NOAA Space Weather Prediction Center Kp forecast. Clouds: NWS.</div>`;
+  }
+  const skyLazy = (box, opt) => { if (!box) return; const go = () => skyWidget(box, opt).catch(e => { box.innerHTML = `<div class="muted">Couldn't build this (${esc(e.message)}).</div>`; });
+    if ('IntersectionObserver' in window) { const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); go(); } }, {rootMargin: '300px'}); io.observe(box); } else go(); };
+  skyLazy(document.getElementById('skKC'), {id: 'kc', tz: 'America/Chicago', name: 'Olathe', lat: 38.8814, lon: -94.8191, hourly: (NWS.Olathe || {}).hourly || []});
+
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
   // clouds) plus the NWS hourly rain chances, then finds the best windows. Also lists commute and frost/heat heads-ups.
@@ -3173,6 +3396,8 @@ const alertUnits = t => !isF || !t ? t : t
         alerts: (d.alerts || []).map(a => ({title: a.event, until: a.ends})), climo: {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz},
         spcPts: [{name: p.name, lat: +p.lat, lon: +p.lon}]}).catch(() => { });
       wearLazy($('uWr'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, hourly: d.hourly});
+      skyLazy($('uSk'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, hourly: d.hourly});
+      gardenLazy($('uGd'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, periods: d.periods, climo: {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz}});
       rainLazy($('uRn'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, lat: +p.lat, lon: +p.lon, hourly: d.hourly});
       historyLazy($('uSh'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});
       outlookWidget($('uOl'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, points: [{name: p.name, lat: +p.lat, lon: +p.lon}]});

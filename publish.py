@@ -44,7 +44,7 @@ def assemble(dest: Path, days: int) -> int:
         shutil.copytree(DATA / "storms", dest / "storms")
     if (DATA / "sim").exists():
         shutil.copytree(DATA / "sim", dest / "sim", ignore=shutil.ignore_patterns(".*"))
-    for name in ("manifest.webmanifest", "version.json", "sw.js", "spc_outlook.json"):     # installable app files
+    for name in ("manifest.webmanifest", "version.json", "sw.js", "spc_outlook.json", "sky_data.json"):     # installable app files
         if (DATA / name).exists():
             shutil.copy2(DATA / name, dest / name)
     (dest / "charts").mkdir()
