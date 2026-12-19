@@ -1,10 +1,9 @@
 name: Timberwolf alerts
 
-# Quick check for NWS warnings/watches every 5 minutes, sent as phone alerts (push_send.py).
-# Started every 5 minutes by cron-job.org (workflow_dispatch); GitHub's own schedule is a backup.
+# Sends phone alerts for new NWS warnings/watches/advisories (push_send.py).
+# Started by the Cloudflare mailbox's every-minute lookout only when NWS issues something new;
+# every hourly Timberwolf Wx run also checks, as a backup.
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       mode:

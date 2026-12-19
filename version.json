@@ -1,6 +1,11 @@
 {
- "version": 9,
+ "version": 10,
  "notes": [
+  {
+   "v": 10,
+   "date": "2026-12-18",
+   "msg": "Phone alerts"
+  },
   {
    "v": 9,
    "date": "2026-12-18",

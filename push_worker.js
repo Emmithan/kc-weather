@@ -10,9 +10,41 @@
 //   GET  /list          (token)                 for the GitHub cloud: every subscription
 //   POST /remove        (token) {endpoints}     for the GitHub cloud: drop dead subscriptions
 //   GET|PUT /state      (token)                 for the GitHub cloud: which alerts were already sent
+//   GET  /watch         (public)                when the every-minute lookout last ran and last found something
+//
+// Every-minute lookout (Settings > Triggers > Cron Triggers: "* * * * *"): checks NWS for new warnings, watches and
+// advisories in Olathe & Gardner and, only when there's something new, starts the GitHub "Timberwolf alerts" workflow,
+// which sends the notifications. Needs one more secret:  GH_TOKEN  (a GitHub token that can run Actions on the repo).
 
 const TOPICS = ['warnings', 'watches', 'morning', 'outlook'];
 const PUSH_HOSTS = [/(^|\.)fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/, /(^|\.)push\.api\.chromium\.org$/];
+
+const WATCH_POINTS = [[38.8814, -94.8191], [38.8108, -94.9272]];   // Olathe, Gardner
+const ALERT_RE = /(Warning|Watch|Advisory|Emergency)$/;
+
+async function watch(env, now) {
+  const found = new Set();
+  for (const [la, lo] of WATCH_POINTS) {
+    const r = await fetch(`https://api.weather.gov/alerts/active?point=${la},${lo}`, {headers: {'User-Agent': 'TimberwolfWx (github.com/Emmithan/timberwolf-wx)', 'Accept': 'application/geo+json'}});
+    if (!r.ok) continue;
+    const j = await r.json();
+    for (const f of j.features || []) { const p = f.properties || {};
+      if (p.status === 'Actual' && p.messageType !== 'Cancel' && ALERT_RE.test(p.event || '')) found.add(p.id); }
+  }
+  const seen = JSON.parse((await env.SUBS.get('watch')) || '{"ids":{}}'), fresh = [...found].filter(id => !seen.ids[id]);
+  const beat = now.getUTCMinutes() % 30 === 0;                // a heartbeat twice an hour, so /watch shows it's alive (KV writes are limited)
+  if (fresh.length && env.GH_TOKEN) {
+    const repo = env.GH_REPO || 'Emmithan/timberwolf-wx';
+    const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/timberwolf_alerts.yml/dispatches`, {method: 'POST',
+      headers: {'Authorization': `Bearer ${env.GH_TOKEN}`, 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'TimberwolfWx-push', 'Content-Type': 'application/json'},
+      body: JSON.stringify({ref: 'main', inputs: {mode: 'alerts'}})});
+    if (r.status !== 204) { seen.error = `GitHub said ${r.status} at ${now.toISOString()}`; await env.SUBS.put('watch', JSON.stringify(seen)); return; }   // try again next minute
+    const t = now.getTime(); fresh.forEach(id => seen.ids[id] = t);
+    for (const [id, at] of Object.entries(seen.ids)) if (t - at > 3 * 864e5) delete seen.ids[id];
+    seen.sent = now.toISOString(); delete seen.error;
+  }
+  if ((fresh.length && env.GH_TOKEN) || beat) { seen.checked = now.toISOString(); seen.active = found.size; await env.SUBS.put('watch', JSON.stringify(seen)); }
+}
 
 async function keyFor(endpoint) {
   const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
@@ -20,6 +52,9 @@ async function keyFor(endpoint) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(watch(env, new Date(event.scheduledTime)));
+  },
   async fetch(req, env) {
     const url = new URL(req.url), origin = req.headers.get('Origin') || '';
     const allowed = (env.ALLOWED_ORIGINS || 'https://emmithan.github.io').split(',').map(s => s.trim());
@@ -44,6 +79,10 @@ export default {
         if (!topics.length) { await env.SUBS.delete(key); return json({ok: true, removed: true}); }
         await env.SUBS.put(key, '1', {metadata: meta});
         return json({ok: true});
+      }
+      if (url.pathname === '/watch' && req.method === 'GET') {
+        const w = JSON.parse((await env.SUBS.get('watch')) || '{}');
+        return json({lookout: env.GH_TOKEN ? 'on' : 'GH_TOKEN secret missing', last_heartbeat: w.checked || null, active_alerts: w.active ?? null, last_sent: w.sent || null, error: w.error || null});
       }
       if (url.pathname === '/unsubscribe' && req.method === 'POST') {
         const b = await body(); if (typeof b.endpoint !== 'string') return json({error: 'endpoint'}, 400);
