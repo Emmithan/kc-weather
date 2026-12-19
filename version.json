@@ -1,6 +1,11 @@
 {
- "version": 13,
+ "version": 14,
  "notes": [
+  {
+   "v": 14,
+   "date": "2026-12-18",
+   "msg": "Light mode, bigger text, Spanish (beta)"
+  },
   {
    "v": 13,
    "date": "2026-12-18",

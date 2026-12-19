@@ -288,9 +288,18 @@ def draw_models_skewt(stamp: str, sdir: Path, out: Path, station="KTOP", lead=24
 # --------------------------------------------------------------------------
 DASH_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
+<script>(() => { const g = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+  const th = g('tw_theme') || 'dark', tx = g('tw_text') || 'n', lg = g('tw_lang') || 'en', h = document.documentElement;
+  const light = th === 'light' || (th === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
+  if (light) h.classList.add('light'); if (tx === 'l' || tx === 'xl') h.classList.add('text-' + tx); if (lg === 'es') { h.classList.add('lang-es'); h.lang = 'es'; }
+  window.TW_THEME = light ? 'light' : 'dark'; window.TW_LANG = lg;
+  const e = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/', k = light ? 'World_Light_Gray_' : 'World_Dark_Gray_';
+  window.TWMAP = {base: e + k + 'Base/MapServer/tile/{z}/{y}/{x}', ref: e + k + 'Reference/MapServer/tile/{z}/{y}/{x}'}; })();</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0f1720">
+<script>__I18NJS__</script>
+<script>if (window.TW_THEME === "light") document.querySelector('meta[name="theme-color"]').content = "#f3f5f8";</script>
 <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -393,6 +402,27 @@ body.setOpen #settings,body.setOpen #setBack{display:block}
 #menuList a.mset{background:#263445;font-weight:700;margin-bottom:6px}
 @media(max-width:700px){#menuBtn{top:10px;right:10px;width:42px;height:42px}#setBtn{top:10px;right:60px;width:42px;height:42px}header{padding-right:108px}}
 @media(max-width:700px){[data-cf]{grid-template-columns:1fr !important;gap:6px !important}}
+/* light mode */
+html.light{--bg:#f3f5f8;--card:#ffffff;--line:#d7dde4;--text:#16212c;--muted:#566779;color-scheme:light}
+html.light .btn,html.light .seg button,html.light select.btn{background:#f6f8fa;color:var(--text);border-color:var(--line)}
+html.light .btn.on{background:#e3e9f0;border-color:#8ea0b4}html.light .seg button.on{background:#ffb347;color:#0f1720}
+html.light #menuBtn,html.light #setBtn{background:rgba(255,255,255,.95);box-shadow:0 4px 14px rgba(0,0,0,.12)}
+html.light #menuList a:hover{background:#eef2f6}html.light #menuList a.mset{background:#e3e9f0}html.light .tag{background:#e3e9f0}
+html.light [style*="background:#0b1118"]{background:#f1f4f7 !important}html.light [style*="background:#0f1720"]{background:#eef2f6 !important}
+html.light [style*="background:#263445"]{background:#e3e9f0 !important}html.light [style*="background:#16212d"]{background:#ffffff !important}
+html.light [style*="background:#ffffff05"],html.light [style*="background:#ffffff08"],html.light [style*="background:#ffffff0a"]{background:rgba(15,23,32,.035) !important}
+html.light [style*="background:#ffffff12"]{background:rgba(15,23,32,.08) !important}
+html.light [style*="color:#e6edf3"],html.light [style*="color:#c9d4df"]{color:var(--text) !important}
+html.light .leaflet-container{background:#e8ecf0}
+html.light [style*="background:#5c1f24"]{background:#ffe3e3 !important}html.light [style*="background:#4a3f12"],html.light [style*="background:#4a3a12"]{background:#fff3bf !important}
+html.light [style*="background:#3b3a14"]{background:#fff9db !important}html.light [style*="background:#1d3349"]{background:#e7f5ff !important}
+/* bright accent text made darker so it stays readable on white */
+html.light [style*="color:#ffd43b"],html.light [style*="color:#fcc419"]{color:#9c7a00 !important}html.light [style*="color:#ffa8a8"],html.light [style*="color:#ff8787"]{color:#c92a2a !important}
+html.light [style*="color:#ff6b6b"]{color:#e03131 !important}html.light [style*="color:#74c0fc"],html.light [style*="color:#a5d8ff"]{color:#1971c2 !important}
+html.light [style*="color:#69db7c"],html.light [style*="color:#51cf66"]{color:#2b8a3e !important}html.light [style*="color:#ffb347"]{color:#d9480f !important}
+html.light [style*="font-weight:800;color:#fff"]{color:var(--text) !important}
+/* bigger text: scales the whole page evenly */
+html.text-l body{zoom:1.12}html.text-xl body{zoom:1.25}
 #twLoad{position:fixed;inset:0;z-index:3000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
   background:rgba(11,17,24,.9);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);transition:opacity .35s ease}
 #twLoad.hide{opacity:0;pointer-events:none}
@@ -441,7 +471,7 @@ body.setOpen #settings,body.setOpen #setBack{display:block}
   <div class="seg" data-units><button data-u="F">°F</button><button data-u="C">°C</button></div>
   <div class="muted" style="font-size:12px;margin-top:6px">For balloon and upper-air numbers. Forecasts and current conditions are always in °F.</div>
   <div class="msec">🎨 Display</div>
-  <div class="muted" style="font-size:14px">Light mode, bigger text and Spanish are coming soon.</div>
+  <div id="dispSet" data-noes></div>
 </div>
 <header>
   <div style="display:flex;align-items:center;gap:12px">
@@ -666,9 +696,31 @@ window.twSettings = (() => {
     const el = section && document.getElementById(section === 'alerts' ? 'setAlerts' : section); const box = document.getElementById('settings');
     setTimeout(() => { box.scrollTop = el ? el.offsetTop - 50 : 0; }, 30); };
   document.getElementById('setBtn').onclick = () => open(); document.getElementById('setX').onclick = close; document.getElementById('setBack').onclick = close;
+  // Display: theme, text size, language (labels in the language you're reading)
+  const es = window.TW_LANG === 'es', L = es ? {theme: 'Tema', dark: '🌙 Oscuro', light: '☀️ Claro', auto: '🔄 Automático', autoNote: 'Automático sigue la configuración de tu teléfono.',
+      text: 'Tamaño del texto', n: 'Normal', l: 'Grande', xl: 'Muy grande', lang: 'Idioma', beta: 'Español (beta): las secciones principales están traducidas; las secciones técnicas y las alertas del teléfono siguen en inglés por ahora.'}
+    : {theme: 'Theme', dark: '🌙 Dark', light: '☀️ Light', auto: '🔄 Automatic', autoNote: 'Automatic follows your phone\'s light/dark setting.', text: 'Text size', n: 'Normal', l: 'Large', xl: 'Extra large', lang: 'Language',
+      beta: 'Español (beta): main sections are translated; technical sections and phone alerts stay in English for now.'};
+  const get = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
+  const seg = (key, cur, opts) => `<div class="seg" data-k="${key}">${opts.map(([v, t]) => `<button data-v="${v}" class="${v === cur ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  const ds = document.getElementById('dispSet');
+  ds.innerHTML = `<div style="margin-bottom:4px;font-weight:600">${L.theme}</div>${seg('tw_theme', get('tw_theme') || 'dark', [['dark', L.dark], ['light', L.light], ['auto', L.auto]])}
+    <div class="muted" style="font-size:12px;margin:4px 0 12px">${L.autoNote}</div>
+    <div style="margin-bottom:4px;font-weight:600">${L.text}</div>${seg('tw_text', get('tw_text') || 'n', [['n', `<span style="font-size:13px">A</span> ${L.n}`], ['l', `<span style="font-size:16px">A</span> ${L.l}`], ['xl', `<span style="font-size:19px">A</span> ${L.xl}`]])}
+    <div style="margin:12px 0 4px;font-weight:600">${L.lang}</div>${seg('tw_lang', get('tw_lang') || 'en', [['en', '🇺🇸 English'], ['es', '🇲🇽 Español']])}
+    <div class="muted" style="font-size:12px;margin-top:4px">${L.beta}</div>`;
+  ds.querySelectorAll('.seg').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => { const k = g.dataset.k, v = b.dataset.v; put(k, v);
+    g.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    if (k === 'tw_text') { const h = document.documentElement; h.classList.remove('text-l', 'text-xl'); if (v !== 'n') h.classList.add('text-' + v); window.dispatchEvent(new Event('resize')); }
+    else { try { sessionStorage.setItem('tw_scroll', '0'); sessionStorage.setItem('tw_reopen_settings', '1'); } catch (e) { } location.reload(); } }));   // theme/language redraw the whole page
+  try { if (sessionStorage.getItem('tw_reopen_settings')) { sessionStorage.removeItem('tw_reopen_settings'); setTimeout(() => open('dispSet'), 400); } } catch (e) { }
   return {open, close};
 })();
-Chart.defaults.color = '#8ea0b4'; Chart.defaults.borderColor = '#263445';
+if (window.TW_LANG === 'es') Chart.register({id: 'twEs', beforeInit(c) { const t = window.TW_ES.T, o = c.options.plugins || {};   // chart titles, legends and day labels in Spanish
+  if (o.title && o.title.text) o.title.text = Array.isArray(o.title.text) ? o.title.text.map(t) : t(String(o.title.text));
+  (c.data.datasets || []).forEach(d => { if (typeof d.label === 'string') d.label = t(d.label); });
+  if (Array.isArray(c.data.labels)) c.data.labels = c.data.labels.map(l => typeof l === 'string' ? t(l) : l); }});
+Chart.defaults.color = window.TW_THEME === 'light' ? '#566779' : '#8ea0b4'; Chart.defaults.borderColor = window.TW_THEME === 'light' ? '#dfe4ea' : '#263445';
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const f = (v, d=0) => (v === null || v === undefined || Number.isNaN(v)) ? '–' : Number(v).toFixed(d);
 
@@ -709,7 +761,8 @@ const alertUnits = t => !isF || !t ? t : t
   .replace(/Balloon (-?[\d.]+) °C/g, (_, x) => `Balloon ${(x * 1.8 + 32).toFixed(1)} °F`)
   .replace(/Worst: (.*?) °C/g, (_, l) => 'Worst: ' + l.replace(/( h )(-?\d+\.\d+)/g, (m, h, x) => h + (x * 1.8).toFixed(1)) + ' °F');
 (() => { const al = (ALERTS.alerts || []).map(a => ({...a, title: alertUnits(a.title), message: alertUnits(a.message)})); if (!al.length) return;
-  const st = {warning:['#5c1f24','#ff6b6b','⚠️'], watch:['#4a3a12','#ffb347','🔶'], advisory:['#3b3a14','#ffd43b','🟡'], info:['#1d3349','#74c0fc','ℹ️']};
+  const st = window.TW_THEME === 'light' ? {warning:['#fff0f0','#c92a2a','⚠️'], watch:['#fff4e6','#d9480f','🔶'], advisory:['#fff9db','#9c7a00','🟡'], info:['#e7f5ff','#1864ab','ℹ️']}
+    : {warning:['#5c1f24','#ff6b6b','⚠️'], watch:['#4a3a12','#ffb347','🔶'], advisory:['#3b3a14','#ffd43b','🟡'], info:['#1d3349','#74c0fc','ℹ️']};
   const box = document.getElementById('alertBox'); box.style.display = 'block';
   box.innerHTML = al.map(a => { const [bg, fg, ic] = st[a.level] || st.info;
     return `<div style="background:${bg};border:1px solid ${fg};border-radius:12px;padding:12px 16px;margin-bottom:10px">
@@ -833,10 +886,10 @@ const alertUnits = t => !isF || !t ? t : t
   const fit = () => { map.setMinZoom(0); map.fitBounds(view, {padding: [0, 0], animate: false}); map.setMinZoom(map.getZoom()); };
   fit(); map.setMaxZoom(11);
   const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
-  L.tileLayer(esri + 'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16,
+  L.tileLayer(TWMAP.base, {maxZoom: 16,
     attribution: 'Map: Esri, HERE, Garmin, &copy; OpenStreetMap contributors'}).addTo(map);
   map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
-  L.tileLayer(esri + 'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {pane: 'labels', maxZoom: 16}).addTo(map);
+  L.tileLayer(TWMAP.ref, {pane: 'labels', maxZoom: 16}).addTo(map);
   new ResizeObserver(() => { map.invalidateSize(); if (map.getZoom() <= map.getMinZoom() + 0.01) fit(); }).observe(mapEl);
   const pin = (ll, name, dir) => L.circleMarker(ll, {radius: 5, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'})
     .bindTooltip(name, {permanent: true, direction: dir, className: 'simlbl', offset: dir === 'left' ? [-6, 0] : [6, 0]}).addTo(map);
@@ -1947,9 +2000,9 @@ const alertUnits = t => !isF || !t ? t : t
     // so panning, zooming and smoothing stay cheap; every loop stops when its map goes away.
     const mapEl = document.getElementById(opt.id + 'Map');
     const map = L.map(mapEl, {zoomControl: true, attributionControl: false, minZoom: 5, maxZoom: 10}).setView([opt.lat, opt.lon], opt.zoom || 7);
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+    L.tileLayer(TWMAP.base, {maxZoom: 16}).addTo(map);
     map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+    L.tileLayer(TWMAP.ref, {maxZoom: 16, pane: 'labels'}).addTo(map);
     opt.points.forEach((p, i) => L.circleMarker([p.lat, p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'})
       .bindTooltip(p.name, {permanent: opt.points.length > 1, direction: opt.points.length > 1 ? (i ? 'left' : 'right') : 'top', offset: opt.points.length > 1 ? [i ? -8 : 8, 0] : [0, -6], className: 'simlbl'}).addTo(map));
     map.createPane('radar'); const rp = map.getPane('radar'); rp.style.zIndex = 400;
@@ -2154,9 +2207,9 @@ const alertUnits = t => !isF || !t ? t : t
     function drawMap(mine, near) {
       const el = document.getElementById(opt.id + 'StMap'); if (!el) return;
       if (!map) { map = L.map(el, {zoomControl: true, attributionControl: false, minZoom: 5, maxZoom: 10}).setView([+opt.points[0].lat, +opt.points[0].lon], 8);
-        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+        L.tileLayer(TWMAP.base, {maxZoom: 16}).addTo(map);
         map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
-        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+        L.tileLayer(TWMAP.ref, {maxZoom: 16, pane: 'labels'}).addTo(map);
         map.createPane('radar'); map.getPane('radar').style.zIndex = 400; map.getPane('radar').style.filter = 'blur(0.8px) saturate(1.15)';
         opt.points.forEach(p => L.circleMarker([+p.lat, +p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'}).bindTooltip(esc(p.name), {className: 'simlbl'}).addTo(map));
         radarMaps['st' + opt.id] = {map, stop() { }, destroy: () => api.stop()}; }
@@ -2439,9 +2492,9 @@ const alertUnits = t => !isF || !t ? t : t
       const el = document.getElementById(opt.id + 'OlMap'); if (!el || typeof L === 'undefined') return;
       if (radarMaps['ol' + opt.id]) radarMaps['ol' + opt.id].destroy();
       const map = L.map(el, {attributionControl: false, zoomControl: true, minZoom: 3, maxZoom: 9}).setView(pts[0], 5);
-      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+      L.tileLayer(TWMAP.base, {maxZoom: 16}).addTo(map);
       map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
-      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+      L.tileLayer(TWMAP.ref, {maxZoom: 16, pane: 'labels'}).addTo(map);
       const fs = (x.day.cat || []).filter(f => SPC_CAT[f.p.LABEL]).sort((a, b) => SPC_CAT[a.p.LABEL].n - SPC_CAT[b.p.LABEL].n);
       fs.forEach(f => L.geoJSON(f.g, {style: {color: SPC_CAT[f.p.LABEL].c, weight: 1.5, fillColor: SPC_CAT[f.p.LABEL].c, fillOpacity: 0.35}}).bindTooltip(SPC_CAT[f.p.LABEL].name).addTo(map));
       opt.points.forEach(p => L.circleMarker([+p.lat, +p.lon], {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1, pane: 'labels'}).bindTooltip(esc(p.name), {className: 'simlbl'}).addTo(map));
@@ -2529,9 +2582,9 @@ const alertUnits = t => !isF || !t ? t : t
     const el = document.getElementById(opt.id + 'ShMap'); if (!el || typeof L === 'undefined') return;
     if (radarMaps['sh' + opt.id]) radarMaps['sh' + opt.id].destroy();
     const map = L.map(el, {attributionControl: false, minZoom: 6, maxZoom: 13}).setView(pts[0], 9);
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+    L.tileLayer(TWMAP.base, {maxZoom: 16}).addTo(map);
     map.createPane('labels'); map.getPane('labels').style.zIndex = 650; map.getPane('labels').style.pointerEvents = 'none';
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+    L.tileLayer(TWMAP.ref, {maxZoom: 16, pane: 'labels'}).addTo(map);
     pts.forEach(p => L.circle(p, {radius: R * 1000, color: '#adb5bd', weight: 1, dashArray: '4 4', fill: false, interactive: false}).addTo(map));
     H.filter(x => x.r[1] >= 2).forEach(x => L.circleMarker([x.r[2], x.r[3]], {radius: 2 + x.r[1] * 1.2, color: '#fcc419', weight: 1, fillOpacity: 0.5}).bindTooltip(`${hailName(x.r[1])} hail · ${ymdStr(x.r[0])}`).addTo(map));
     W.filter(x => x.r[1] >= 75).forEach(x => L.circleMarker([x.r[2], x.r[3]], {radius: 4, color: '#da77f2', weight: 1, fillOpacity: 0.6}).bindTooltip(`${x.r[1]} mph wind · ${ymdStr(x.r[0])}`).addTo(map));
@@ -2627,8 +2680,11 @@ const alertUnits = t => !isF || !t ? t : t
   const climoCached = opt => { try { const sid = opt.sid || ((LS(`tw_climo_sid_${opt.id}`) || {}).s || {}).sid; if (!sid) return null;
     return LS(`tw_climo2_${sid.replace(/\W/g, '_')}`) ? climoData(opt) : null; } catch (e) { return null; } };
   const lower1 = s => (s || '').toLowerCase(), hr12 = (ms, tz) => new Date(ms).toLocaleTimeString('en-US', {timeZone: tz, hour: 'numeric'});
-  const sayIt = s => s.replace(/<[^>]+>/g, '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/(-?\d+)°/g, '$1 degrees').replace(/(\d)%/g, '$1 percent')
-    .replace(/\bmph\b/g, 'miles per hour').replace(/(\d(?:\.\d+)?)"/g, '$1 inches').replace(/\b1 inches/g, '1 inch').replace(/–/g, ' to ').replace(/\s+/g, ' ').trim();
+  const sayIt = s => { const es = window.TW_LANG === 'es'; let t = s.replace(/<[^>]+>/g, ''); if (es) t = window.TW_ES.T(t);
+    t = t.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '');
+    return (es ? t.replace(/(-?\d+)°/g, '$1 grados').replace(/(\d)%/g, '$1 por ciento').replace(/\bmph\b/g, 'millas por hora').replace(/(\d(?:\.\d+)?)"/g, '$1 pulgadas').replace(/–/g, ' a ')
+      : t.replace(/(-?\d+)°/g, '$1 degrees').replace(/(\d)%/g, '$1 percent').replace(/\bmph\b/g, 'miles per hour').replace(/(\d(?:\.\d+)?)"/g, '$1 inches').replace(/\b1 inches/g, '1 inch').replace(/–/g, ' to '))
+      .replace(/\s+/g, ' ').trim(); };
   async function briefWidget(box, opt) {
     // opt: {id, tz, name, places: [names], now, hourly, periods, alerts: [{title, until}], climo: {...climo opt}, spcPts: [{name, lat, lon}]}
     if (!box) return;
@@ -2694,15 +2750,15 @@ const alertUnits = t => !isF || !t ? t : t
     const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
     let speaking = false;
     const stop = () => { speaking = false; if (synth) synth.cancel(); box.querySelectorAll('[data-s]').forEach(e => e.style.background = ''); const b = box.querySelector('[data-say]'); if (b) b.textContent = '🔊 Listen'; };
-    const voices = () => (synth ? synth.getVoices() : []).filter(v => /^en(-|_|$)/i.test(v.lang));
+    const vlang = window.TW_LANG === 'es' ? /^es(-|_|$)/i : /^en(-|_|$)/i, voices = () => (synth ? synth.getVoices() : []).filter(v => vlang.test(v.lang));
     const pickVoice = () => { const vs = voices(), saved = LS('tw_voice'); return vs.find(v => v.name === saved) ||
-      vs.find(v => /natural|neural|online/i.test(v.name) && /en-US/i.test(v.lang)) || vs.find(v => /Google US English|Samantha|Aria|Jenny|Zira/i.test(v.name)) || vs.find(v => /en-US/i.test(v.lang)) || vs[0]; };
+      vs.find(v => /natural|neural|online/i.test(v.name) && /(en-US|es-MX|es-US)/i.test(v.lang)) || vs.find(v => /Google US English|Samantha|Aria|Jenny|Zira|Google español|Paulina|Sabina|Dalia/i.test(v.name)) || vs.find(v => /(en-US|es-MX|es-US)/i.test(v.lang)) || vs[0]; };
     const render = () => {
       const S = build(), wasSpeaking = speaking;
       box.innerHTML = `<div style="font-size:17px;line-height:1.65;max-width:900px">${S.map((s, i) => `<span data-s="${i}" style="border-radius:4px;transition:background .2s;${s.cls === 'warn' ? 'color:#ffa8a8;' : ''}">${s.h}</span>`).join(' ')}</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px">
           ${synth ? `<button class="btn" data-say style="font-size:15px;padding:7px 14px">🔊 Listen</button>
-          <select data-voice class="btn" style="max-width:220px;padding:6px" title="Voice"></select>
+          <select data-voice data-noes class="btn" style="max-width:220px;padding:6px" title="Voice"></select>
           <select data-rate class="btn" style="padding:6px" title="Speed"><option value="0.85">Slower</option><option value="1">Normal speed</option><option value="1.15">Faster</option></select>` : ''}
           <button class="btn" data-copy style="padding:7px 12px">📤 Share text</button>
           <span class="muted" style="font-size:12px">Written automatically from the latest forecast${C ? ', normals' : ''}${J ? ' and storm outlook' : ''}.</span></div>`;
@@ -2712,7 +2768,7 @@ const alertUnits = t => !isF || !t ? t : t
       if (rsel) { rsel.value = String(LS('tw_rate') || 1); rsel.onchange = () => LS('tw_rate', +rsel.value); }
       if (say) say.onclick = () => { if (speaking) return stop(); speaking = true; say.textContent = '⏹ Stop'; synth.cancel();
         const v = pickVoice(), rate = +(LS('tw_rate') || 1);
-        S.forEach((s, i) => { const u = new SpeechSynthesisUtterance(sayIt(s.h)); if (v) u.voice = v; u.lang = v ? v.lang : 'en-US'; u.rate = rate;   // one sentence at a time: highlights as it reads, and avoids Chrome's cut-off on long speech
+        S.forEach((s, i) => { const u = new SpeechSynthesisUtterance(sayIt(s.h)); if (v) u.voice = v; u.lang = v ? v.lang : (window.TW_LANG === 'es' ? 'es-MX' : 'en-US'); u.rate = rate;   // one sentence at a time: highlights as it reads, and avoids Chrome's cut-off on long speech
           u.onstart = () => { box.querySelectorAll('[data-s]').forEach(e => e.style.background = ''); const e = box.querySelector(`[data-s="${i}"]`); if (e) e.style.background = '#ffb34733'; };
           u.onend = () => { if (i === S.length - 1) stop(); }; u.onerror = () => { if (i === S.length - 1) stop(); }; synth.speak(u); }); };
       box.querySelector('[data-copy]').onclick = async () => { const txt = S.map(s => s.h.replace(/<[^>]+>/g, '')).join(' ');
@@ -2808,9 +2864,9 @@ const alertUnits = t => !isF || !t ? t : t
       const el = document.getElementById(opt.id + 'RnMap'); if (!el || typeof L === 'undefined') return;
       if (radarMaps['rn' + opt.id]) radarMaps['rn' + opt.id].destroy();
       map = L.map(el, {attributionControl: false, minZoom: 7, maxZoom: 14}).setView(pt, 9);
-      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16}).addTo(map);
+      L.tileLayer(TWMAP.base, {maxZoom: 16}).addTo(map);
       map.createPane('labels'); map.getPane('labels').style.zIndex = 450; map.getPane('labels').style.pointerEvents = 'none';
-      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, pane: 'labels'}).addTo(map);
+      L.tileLayer(TWMAP.ref, {maxZoom: 16, pane: 'labels'}).addTo(map);
       G.slice().sort((a, b) => a.tot - b.tot).forEach(s => L.circleMarker([s.la, s.lo], {radius: 7, color: '#0b1118', weight: 1, fillColor: rainCol(s.tot), fillOpacity: 0.95})
         .bindTooltip(`<b>${inch(s.tot)}</b>${s.sn >= 0.1 ? ` (${s.sn.toFixed(1)}" snow)` : ''}<br>${esc(s.n)}`, {direction: 'top'}).addTo(map));
       L.circleMarker(pt, {radius: 6, color: '#fff', weight: 2, fillColor: '#ffb347', fillOpacity: 1}).bindTooltip(esc(opt.name), {className: 'simlbl'}).addTo(map);
@@ -3850,7 +3906,8 @@ document.getElementById('all').innerHTML = '<tr>' + cols.map(c=>`<th>${c[1]}</th
   all.map(r => '<tr>' + cols.map(([k,,d]) => `<td>${typeof r[k]==='number' ? f(r[k], d ?? 0) : (r[k] === 'observed' ? 'Balloon' : (r[k] ?? '–'))}</td>`).join('') + '</tr>').join('');
 </script>
 <script>__SKYJS__</script>
-<script>__APPSHELL__</script></body></html>
+<script>__APPSHELL__</script>
+<script>if (window.TW_LANG === "es") window.TW_ES.start();</script></body></html>
 """
 
 
@@ -3953,6 +4010,7 @@ def build_dashboard(data: Path, stamps: list[str]):
     shell = (here / "app_shell.js").read_text(encoding="utf-8") if (here / "app_shell.js").exists() else ""
     html = (DASH_TEMPLATE.replace("__SKYJS__", sky.read_text(encoding="utf-8") if sky.exists() else "")
             .replace("__APPSHELL__", shell)
+            .replace("__I18NJS__", (here / "i18n_es.js").read_text(encoding="utf-8") if (here / "i18n_es.js").exists() else "window.TW_ES = {T: s => s, start() { }};")
             .replace("__PUSHCFG__", json.dumps(load_push_config()))
             .replace("__APPV__", str(ver["version"])).replace("__APPNOTES__", json.dumps(ver.get("notes", [])[:10]).replace("</", "<\\/"))
             .replace("__SUMMARY__", json.dumps(records(summ)))
