@@ -871,7 +871,8 @@ const alertUnits = t => !isF || !t ? t : t
     .map(p => ({name: cleanName(p.name), lat: +p.lat, lon: +p.lon, id: `${(+p.lat).toFixed(3)},${(+p.lon).toFixed(3)}`, sub: cleanName(p.sub || '')}));
   let active = LS('tw_active') || 'kc'; if (typeof active !== 'string') active = 'kc';
   // save the list; if the device's storage is full, drop cached forecasts (they refill) and try again
-  const savePlaces = () => { try { localStorage.setItem('tw_places', JSON.stringify(places)); return true; } catch (e) { }
+  const savePlaces = () => { setTimeout(() => { try { window.twPushResync && window.twPushResync(); } catch (e) { } }, 100);   // phone alerts follow your saved cities
+    try { localStorage.setItem('tw_places', JSON.stringify(places)); return true; } catch (e) { }
     try { Object.keys(localStorage).filter(k => /^tw_(cache|acc|snd\d*|sky)_/.test(k)).forEach(k => localStorage.removeItem(k));
       localStorage.setItem('tw_places', JSON.stringify(places)); return true; } catch (e) { return false; } };
   // ask the browser to keep this site's saved data (Safari otherwise clears it after ~7 days without a visit)
@@ -3067,6 +3068,8 @@ const alertUnits = t => !isF || !t ? t : t
   const PUSHCFG = __PUSHCFG__;
   const PUSH_TOPICS = [['warnings', '🌪️ Warnings', 'tornado, severe storm, flash flood, winter storm, blizzard, ice'], ['watches', '🔶 Watches & advisories', 'tornado/severe watches, winter weather, wind chill, heat'],
     ['morning', '☀️ Morning briefing', 'one message around 6–7 AM'], ['outlook', '⛈️ Storm outlook heads-up', 'when severe storms are a level 2+ risk today or tomorrow']];
+  // Olathe & Gardner plus up to 5 saved cities, as 'Name|lat,lon'
+  const pushPlaces = () => ['kc', ...places.slice(0, 5).map(p => `${String(p.name).split(',')[0].replace(/[^\p{L}\p{N} .'’-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 24) || 'City'}|${(+p.lat).toFixed(3)},${(+p.lon).toFixed(3)}`)];
   const b64u = s => { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
   async function pushWidget(box) {
     if (!box) return;
@@ -3084,19 +3087,20 @@ const alertUnits = t => !isF || !t ? t : t
     const post = (path, obj) => fetch(PUSHCFG.worker_url.replace(/\/$/, '') + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(obj)})
       .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || r.status); return j; }));
     const draw = () => { const on = !!sub && Notification.permission === 'granted', denied = Notification.permission === 'denied';
-      say(`<div style="font-size:15px;line-height:1.55;margin-bottom:8px">${on ? '✅ <b>Alerts are on for this device.</b> Pick what you want and tap Save.' : '🔔 Get alerts for <b>Olathe &amp; Gardner</b> on this device, even when the app is closed.'}</div>
+      say(`<div style="font-size:15px;line-height:1.55;margin-bottom:8px">${on ? '✅ <b>Alerts are on for this device.</b> Pick what you want and tap Save.' : '🔔 Get alerts on this device, even when the app is closed.'}
+          <div style="font-size:14px;margin-top:4px">📍 Covers <b>Olathe &amp; Gardner</b>${places.length ? ` and your saved ${places.length > 1 ? 'cities' : 'city'}: <b>${places.slice(0, 5).map(p => esc(String(p.name).split(',')[0])).join(', ')}</b>${places.length > 5 ? ` <span class="muted">(the first 5 of your ${places.length})</span>` : ''}` : '. Add cities with "+ Add a location" and they\'re covered too (up to 5)'}.</div></div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px 14px;margin-bottom:10px">${PUSH_TOPICS.map(([k, t, d]) => `<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" data-t="${k}" ${chosen.includes(k) ? 'checked' : ''} style="margin-top:4px;width:18px;height:18px"><span><b>${t}</b><br><span class="muted" style="font-size:12px">${d}</span></span></label>`).join('')}</div>
         ${denied ? '<div style="color:#ffa8a8;margin-bottom:8px">Notifications are blocked for this site. Allow them in your browser or phone settings (site settings → Notifications), then reload.</div>' : ''}
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><button class="btn" data-go style="font-size:15px;padding:7px 14px" ${denied ? 'disabled' : ''}>${on ? '💾 Save choices' : '🔔 Turn on alerts'}</button>
           ${on ? '<button class="btn" data-test>Show a test alert</button><button class="btn" data-off>Turn off</button>' : ''}<span data-msg style="font-size:13px">${msg}</span></div>
-        <div class="muted" style="font-size:12px;margin-top:8px">Warnings are checked every 5 minutes, so they can arrive a few minutes after NWS issues them: keep your phone's built-in <b>Emergency Alerts</b> on for instant tornado warnings. Only an anonymous push address from your browser is stored (no name, email or location). Added cities aren't covered yet.</div>`);
+        <div class="muted" style="font-size:12px;margin-top:8px">Warnings are checked every 5 minutes, so they can arrive a few minutes after NWS issues them: keep your phone's built-in <b>Emergency Alerts</b> on for instant tornado warnings. Only an anonymous push address from your browser and the places above are stored (no name or email). Adding or removing a city updates your alerts automatically.</div>`);
       const m = t => { msg = t; const e = box.querySelector('[data-msg]'); if (e) e.innerHTML = t; };
       const topics = () => [...box.querySelectorAll('[data-t]')].filter(c => c.checked).map(c => c.dataset.t);
       box.querySelector('[data-go]').onclick = async () => {
         const t = topics(); if (!t.length) return m('Pick at least one, or tap Turn off.');
         try { m('Working…'); if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') { m(''); return draw(); }
           if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64u(PUSHCFG.public_key)});
-          await post('/subscribe', {sub: sub.toJSON(), topics: t, places: ['kc']}); saved = {topics: t, on: true, ep: sub.endpoint}; LS('tw_push', saved);
+          const pl = pushPlaces(); await post('/subscribe', {sub: sub.toJSON(), topics: t, places: pl}); saved = {topics: t, on: true, ep: sub.endpoint, pl: pl.join(';')}; LS('tw_push', saved);
           msg = '✅ Saved.'; chosen.splice(0, chosen.length, ...t); draw(); }
         catch (e) { m(`Couldn't turn on alerts (${esc(e.message)}). Try again in a minute.`); } };
       const tb = box.querySelector('[data-test]'); if (tb) tb.onclick = () => { reg.showNotification('✅ Timberwolf Wx test alert', {body: 'This is what an alert looks like on this device.', icon: 'icons/icon-192.png', tag: 'test'}); m('Sent: check your notifications.'); };
@@ -3104,7 +3108,12 @@ const alertUnits = t => !isF || !t ? t : t
     };
     draw();
     // keep the mailbox in sync if the browser renewed this device's push address
-    if (sub && saved.on && Notification.permission === 'granted' && saved.ep !== sub.endpoint) post('/subscribe', {sub: sub.toJSON(), topics: chosen, places: ['kc']}).then(() => LS('tw_push', {...saved, ep: sub.endpoint})).catch(() => { });
+    // keep the mailbox in sync: the browser may renew this device's push address, and saved cities change
+    const resync = async () => { const s2 = LS('tw_push') || {}; sub = await reg.pushManager.getSubscription(); if (!sub || !s2.on || Notification.permission !== 'granted') return;
+      const pl = pushPlaces(); if (s2.ep === sub.endpoint && s2.pl === pl.join(';')) return;
+      await post('/subscribe', {sub: sub.toJSON(), topics: s2.topics || chosen, places: pl}); LS('tw_push', {...s2, ep: sub.endpoint, pl: pl.join(';')}); };
+    window.twPushResync = () => resync().then(() => { if (box.isConnected) draw(); }).catch(() => { });
+    resync().catch(() => { });
   }
   pushWidget(document.getElementById('puKC')).catch(e => { const b = document.getElementById('puKC'); if (b) b.innerHTML = `<div class="muted">Phone alerts couldn't start (${esc(e.message)}).</div>`; });
 

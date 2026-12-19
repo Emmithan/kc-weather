@@ -1,6 +1,11 @@
 {
- "version": 10,
+ "version": 11,
  "notes": [
+  {
+   "v": 11,
+   "date": "2026-12-18",
+   "msg": "Phone alerts cover saved cities"
+  },
   {
    "v": 10,
    "date": "2026-12-18",

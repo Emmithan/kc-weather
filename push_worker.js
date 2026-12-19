@@ -19,17 +19,37 @@
 const TOPICS = ['warnings', 'watches', 'morning', 'outlook'];
 const PUSH_HOSTS = [/(^|\.)fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/, /(^|\.)push\.api\.chromium\.org$/];
 
-const WATCH_POINTS = [[38.8814, -94.8191], [38.8108, -94.9272]];   // Olathe, Gardner
+const KC_POINTS = [[38.8814, -94.8191], [38.8108, -94.9272]];   // Olathe, Gardner
 const ALERT_RE = /(Warning|Watch|Advisory|Emergency)$/;
+const NWS_H = {'User-Agent': 'TimberwolfWx (github.com/Emmithan/timberwolf-wx)', 'Accept': 'application/geo+json'};
+const PLACE_RE = /^(kc|[\p{L}\p{N} .'’-]{1,24}\|-?\d{1,2}\.\d{1,3},-?\d{1,3}\.\d{1,3})$/u;
+const ZONE_RE = /^[A-Z]{2}[CZ]\d{3}$/;
+const pointsOf = place => place === 'kc' ? KC_POINTS : [place.split('|')[1].split(',').map(Number)];
+
+// NWS warning zones (forecast zone + county) covering a spot; looked up once per spot and remembered
+async function zonesFor(env, la, lo) {
+  const key = `pz:${la.toFixed(2)},${lo.toFixed(2)}`, c = await env.SUBS.get(key); if (c) return JSON.parse(c);
+  const r = await fetch(`https://api.weather.gov/points/${la.toFixed(4)},${lo.toFixed(4)}`, {headers: NWS_H}); if (!r.ok) return [];
+  const p = (await r.json()).properties || {}, z = [p.forecastZone, p.county, p.fireWeatherZone].filter(u => typeof u === 'string').map(u => u.split('/').pop()).filter(x => ZONE_RE.test(x));
+  if (z.length) await env.SUBS.put(key, JSON.stringify(z)); return z;
+}
+async function addZones(env, places) {
+  const idx = JSON.parse((await env.SUBS.get('zones')) || '{}'); let added = false;
+  for (const pl of places) for (const [la, lo] of pointsOf(pl)) for (const z of await zonesFor(env, la, lo)) if (!idx[z]) { idx[z] = Date.now(); added = true; }
+  if (added) await env.SUBS.put('zones', JSON.stringify(idx));
+  return idx;
+}
 
 async function watch(env, now) {
-  const found = new Set();
-  for (const [la, lo] of WATCH_POINTS) {
-    const r = await fetch(`https://api.weather.gov/alerts/active?point=${la},${lo}`, {headers: {'User-Agent': 'TimberwolfWx (github.com/Emmithan/timberwolf-wx)', 'Accept': 'application/geo+json'}});
+  let idx = JSON.parse((await env.SUBS.get('zones')) || '{}');
+  if (!Object.keys(idx).length) idx = await addZones(env, ['kc']);
+  const zones = new Set(Object.keys(idx)), states = [...new Set([...zones].map(z => z.slice(0, 2)))], found = new Set();
+  for (let i = 0; i < states.length; i += 10) {                 // one NWS request covers up to 10 states
+    const r = await fetch(`https://api.weather.gov/alerts/active?status=actual&area=${states.slice(i, i + 10).join(',')}`, {headers: NWS_H});
     if (!r.ok) continue;
     const j = await r.json();
-    for (const f of j.features || []) { const p = f.properties || {};
-      if (p.status === 'Actual' && p.messageType !== 'Cancel' && ALERT_RE.test(p.event || '')) found.add(p.id); }
+    for (const f of j.features || []) { const p = f.properties || {}, ugc = (p.geocode || {}).UGC || [];
+      if (p.messageType !== 'Cancel' && ALERT_RE.test(p.event || '') && ugc.some(z => zones.has(z))) found.add(p.id); }
   }
   const seen = JSON.parse((await env.SUBS.get('watch')) || '{"ids":{}}'), fresh = [...found].filter(id => !seen.ids[id]);
   const beat = now.getUTCMinutes() % 30 === 0;                // a heartbeat twice an hour, so /watch shows it's alive (KV writes are limited)
@@ -72,12 +92,13 @@ export default {
         if (!host || !PUSH_HOSTS.some(r => r.test(host))) return json({error: 'not a browser push address'}, 400);
         if (typeof k.p256dh !== 'string' || typeof k.auth !== 'string' || k.p256dh.length > 120 || k.auth.length > 40) return json({error: 'bad keys'}, 400);
         const topics = (Array.isArray(b.topics) ? b.topics : []).filter(t => TOPICS.includes(t));
-        const places = (Array.isArray(b.places) ? b.places : ['kc']).map(String).filter(p => /^[\w.,-]{1,40}$/.test(p)).slice(0, 12);
+        const places = [...new Set((Array.isArray(b.places) ? b.places : ['kc']).map(String).filter(p => PLACE_RE.test(p)))].slice(0, 6);
         const meta = {s: {endpoint: s.endpoint, keys: {p256dh: k.p256dh, auth: k.auth}}, t: topics, p: places, at: Date.now()};
         if (JSON.stringify(meta).length > 1000) return json({error: 'too long'}, 400);
         const key = await keyFor(s.endpoint);
         if (!topics.length) { await env.SUBS.delete(key); return json({ok: true, removed: true}); }
         await env.SUBS.put(key, '1', {metadata: meta});
+        try { await addZones(env, places); } catch (e) { }           // so the lookout watches these places too
         return json({ok: true});
       }
       if (url.pathname === '/watch' && req.method === 'GET') {

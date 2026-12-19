@@ -30,6 +30,22 @@ HERE = Path(__file__).resolve().parent
 TZ = ZoneInfo("America/Chicago")
 UA = {"User-Agent": "TimberwolfWx (github.com/Emmithan/timberwolf-wx)", "Accept": "application/geo+json"}
 POINTS = [("Olathe", 38.8814, -94.8191), ("Gardner", 38.8108, -94.9272)]
+
+
+def place_points(place: str):
+    """'kc' = Olathe & Gardner; anything else is 'Name|lat,lon' (a city saved in the app)."""
+    if place == "kc":
+        return POINTS
+    try:
+        name, ll = place.split("|", 1)
+        la, lo = (float(x) for x in ll.split(","))
+        return [(name.split(",")[0].strip()[:24] or "your city", la, lo)]
+    except ValueError:
+        return []
+
+
+def place_label(place: str) -> str:
+    return "Olathe & Gardner" if place == "kc" else (place_points(place) or [("your city",)])[0][0]
 SITE = "https://emmithan.github.io/timberwolf-wx/"
 ICON = {"Tornado": "🌪️", "Severe Thunderstorm": "⛈️", "Flash Flood": "🌊", "Flood": "🌊", "Winter Storm": "❄️", "Blizzard": "🌨️", "Ice Storm": "🧊",
         "Winter Weather": "🌨️", "Wind Chill": "🥶", "Extreme Cold": "🥶", "Cold Weather": "🥶", "Heat": "🥵", "Wind": "💨", "Fire": "🔥", "Fog": "🌫️", "Snow Squall": "🌨️"}
@@ -72,13 +88,18 @@ class Mailbox:
         requests.put(f"{self.url}/state", headers=self.h, data=json.dumps(st, separators=(",", ":")), timeout=30).raise_for_status()
 
 
-def send(box: Mailbox, vapid, topic: str, title: str, body: str, tag: str, ttl=3600, urgency="normal", url=SITE) -> int:
+def send(box: Mailbox, vapid, topic: str, title, body: str, tag: str, ttl=3600, urgency="normal", url=SITE, places=None) -> int:
+    """title may be a function of the device's matching places (to name them); places limits who gets it."""
     from pywebpush import WebPushException, webpush
-    payload = json.dumps({"title": title, "body": body, "tag": tag, "url": url, "urgent": urgency == "high"})
-    dead, n = [], 0
+    dead, n, shown = [], 0, ""
     for s in box.subs():
         if topic != "test" and topic not in s.get("t", []):
             continue
+        mine = [p for p in (s.get("p") or ["kc"]) if places is None or p in places]
+        if places is not None and not mine:
+            continue
+        shown = title(mine) if callable(title) else title
+        payload = json.dumps({"title": shown, "body": body, "tag": tag, "url": url, "urgent": urgency == "high"})
         try:
             webpush(subscription_info=s["s"], data=payload, vapid_private_key=vapid, vapid_claims={"sub": "https://emmithan.github.io"},
                     ttl=ttl, headers={"Urgency": urgency}, timeout=15)
@@ -92,7 +113,7 @@ def send(box: Mailbox, vapid, topic: str, title: str, body: str, tag: str, ttl=3
         except Exception as e:
             log.warning("push failed: %s", e)
     box.remove(dead)
-    log.info("sent %r to %d device(s)%s", title, n, f", removed {len(dead)} expired" if dead else "")
+    log.info("sent %r to %d device(s)%s", shown or (title if not callable(title) else tag), n, f", removed {len(dead)} expired" if dead else "")
     return n
 
 
@@ -109,17 +130,28 @@ def fmt(t: str | None) -> str:
     return day + d.strftime("%-I:%M %p")
 
 
+def all_places(box) -> list[str]:
+    try:
+        ps = {p for s in box.subs() for p in (s.get("p") or ["kc"])}
+    except Exception:
+        ps = set()
+    return sorted(ps | {"kc"}, key=lambda p: (p != "kc", p))
+
+
 def do_alerts(box, vapid, st) -> bool:
     found: dict[str, dict] = {}
-    for name, la, lo in POINTS:
-        try:
-            r = requests.get(f"https://api.weather.gov/alerts/active?point={la},{lo}", headers=UA, timeout=20)
-            r.raise_for_status()
-            for f in r.json().get("features", []):
-                p = f["properties"]
-                found.setdefault(p["id"], {"p": p, "who": []})["who"].append(name)
-        except Exception as e:
-            log.warning("NWS alerts for %s: %s", name, e)
+    for place in all_places(box):
+        for name, la, lo in place_points(place):
+            try:
+                r = requests.get(f"https://api.weather.gov/alerts/active?point={la},{lo}", headers=UA, timeout=20)
+                r.raise_for_status()
+                for f in r.json().get("features", []):
+                    p = f["properties"]
+                    x = found.setdefault(p["id"], {"p": p, "who": [], "places": set()})
+                    x["who"].append(name)
+                    x["places"].add(place)
+            except Exception as e:
+                log.warning("NWS alerts for %s: %s", name, e)
     changed = False
     for aid, x in found.items():
         p, ev = x["p"], x["p"].get("event", "")
@@ -137,28 +169,58 @@ def do_alerts(box, vapid, st) -> bool:
         changed = True
         if not topic:
             continue
-        who = " & ".join(sorted(set(x["who"]), key=["Olathe", "Gardner"].index))
+        kc_who = " & ".join(n for n in ("Olathe", "Gardner") if n in x["who"])
+        def title(mine, ev=ev, kc_who=kc_who):
+            names = [kc_who if m == "kc" else place_label(m) for m in mine]
+            return f"{icon_for(ev)} {ev}: {' & '.join(n for n in names if n)}"
         until = fmt(p.get("ends") or p.get("expires"))
         body = (f"Until {until}. " if until else "") + DO_NOW.get(ev, (p.get("headline") or "")[:140])
         urgent = ev in ("Tornado Warning", "Tornado Emergency", "Extreme Wind Warning", "Flash Flood Warning", "Severe Thunderstorm Warning")
-        send(box, vapid, topic, f"{icon_for(ev)} {ev}: {who}", body, tag=re.sub(r"\W+", "-", ev.lower()), ttl=3600 if warn else 4 * 3600, urgency="high" if urgent else "normal")
+        send(box, vapid, topic, title, body, tag=re.sub(r"\W+", "-", ev.lower()), ttl=3600 if warn else 4 * 3600, urgency="high" if urgent else "normal", places=x["places"])
     return changed
 
 
-def nws_periods():
-    pts = requests.get(f"https://api.weather.gov/points/{POINTS[0][1]},{POINTS[0][2]}", headers=UA, timeout=20).json()
-    fc = requests.get(pts["properties"]["forecast"], headers=UA, timeout=20).json()
+_points_cache: dict = {}
+
+
+def nws_point(la, lo) -> dict:
+    k = (round(la, 3), round(lo, 3))
+    if k not in _points_cache:
+        _points_cache[k] = requests.get(f"https://api.weather.gov/points/{la:.4f},{lo:.4f}", headers=UA, timeout=20).json()["properties"]
+    return _points_cache[k]
+
+
+def nws_periods(la=POINTS[0][1], lo=POINTS[0][2]):
+    fc = requests.get(nws_point(la, lo)["forecast"], headers=UA, timeout=20).json()
     return fc["properties"]["periods"]
 
 
 def do_morning(box, vapid, st) -> bool:
-    now = datetime.now(TZ)
-    if not (6 <= now.hour < 10) or st.get("morning") == now.date().isoformat():
-        return False
+    changed = False
+    for place in all_places(box):
+        pts = place_points(place)
+        if not pts:
+            continue
+        _, la, lo = pts[0]
+        try:
+            tz = TZ if place == "kc" else ZoneInfo(nws_point(la, lo).get("timeZone") or "America/Chicago")
+        except Exception:
+            tz = TZ
+        now = datetime.now(tz)
+        key = "morning" if place == "kc" else f"m:{place}"
+        if not (6 <= now.hour < 10) or st.get(key) == now.date().isoformat():
+            continue
+        if morning_one(box, vapid, place, la, lo):
+            st[key] = now.date().isoformat()
+            changed = True
+    return changed
+
+
+def morning_one(box, vapid, place, la, lo) -> bool:
     try:
-        P = nws_periods()
+        P = nws_periods(la, lo)
     except Exception as e:
-        log.warning("morning: forecast unavailable: %s", e)
+        log.warning("morning: forecast unavailable for %s: %s", place_label(place), e)
         return False
     def line(q):
         pop = (q.get("probabilityOfPrecipitation") or {}).get("value")
@@ -166,8 +228,7 @@ def do_morning(box, vapid, st) -> bool:
     parts = [line(q) for q in P[:3]]
     temps = [q["temperature"] for q in P[:2]]
     tip = " Bundle up!" if min(temps) <= 25 else " Grab an umbrella." if any(((q.get("probabilityOfPrecipitation") or {}).get("value") or 0) >= 50 for q in P[:2]) else ""
-    send(box, vapid, "morning", "☀️ Good morning, Olathe & Gardner", ". ".join(parts) + "." + tip, tag="morning", ttl=4 * 3600)
-    st["morning"] = now.date().isoformat()
+    send(box, vapid, "morning", f"☀️ Good morning, {place_label(place)}", ". ".join(parts) + "." + tip, tag=f"morning-{place_label(place)}", ttl=4 * 3600, places={place})
     return True
 
 
@@ -191,11 +252,18 @@ def do_outlook(box, vapid, st) -> bool:
     except Exception:
         days = {}
     changed = False
+    for place in all_places(box):
+        changed |= outlook_one(box, vapid, st, days, place)
+    return changed
+
+
+def outlook_one(box, vapid, st, days, place) -> bool:
+    changed, pts = False, place_points(place)
     for d in ("1", "2"):
         best = 0
         for feat in days.get(d, {}).get("cat", []):
             lvl = SPC.get(feat["p"].get("LABEL"), (0, ""))[0]
-            if lvl > best and any(in_poly(la, lo, feat["g"]) for _, la, lo in POINTS):
+            if lvl > best and any(in_poly(la, lo, feat["g"]) for _, la, lo in pts):
                 best = lvl
         if best < 2:
             continue
@@ -204,14 +272,14 @@ def do_outlook(box, vapid, st) -> bool:
             cday = (datetime.strptime(exp, "%Y%m%d%H%M") - timedelta(hours=13)).date()
         except ValueError:
             continue
-        key = f"o:{cday.isoformat()}"
+        key = f"o:{cday.isoformat()}" + ("" if place == "kc" else f":{place}")
         if st.get(key, 0) >= best:
             continue
         today = datetime.now(TZ).date()
         when = "today" if cday <= today else "tomorrow" if cday == today + timedelta(days=1) else cday.strftime("%A")
         name = [v[1] for v in SPC.values() if v[0] == best][0]
-        send(box, vapid, "outlook", f"⛈️ {name} risk of severe storms {when}", f"Level {best} of 5 for Olathe & Gardner. {SPC_SAY.get(best, '')} Open Timberwolf Wx for timing and details.",
-             tag=f"outlook-{cday}", ttl=12 * 3600)
+        send(box, vapid, "outlook", f"⛈️ {name} risk of severe storms {when}: {place_label(place)}", f"Level {best} of 5. {SPC_SAY.get(best, '')} Open Timberwolf Wx for timing and details.",
+             tag=f"outlook-{cday}-{place_label(place)}", ttl=12 * 3600, places={place})
         st[key] = best
         changed = True
     return changed
@@ -253,7 +321,7 @@ def main(argv=None) -> int:
     if changed:
         week = time.time() - 7 * 86400
         st = {k: v for k, v in st.items() if not (k.startswith("a:") and isinstance(v, int) and v < week)}
-        st = {k: v for k, v in st.items() if not k.startswith("o:") or k[2:] >= (datetime.now(TZ).date() - timedelta(days=3)).isoformat()}
+        st = {k: v for k, v in st.items() if not k.startswith("o:") or k[2:12] >= (datetime.now(TZ).date() - timedelta(days=3)).isoformat()}
         try:
             box.save(st)
         except Exception as e:
