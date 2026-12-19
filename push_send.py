@@ -5,6 +5,7 @@ Send Timberwolf Wx phone alerts (web push to the installed app) for Olathe & Gar
     python push_send.py alerts            NWS warnings / watches / advisories (every 5 minutes + every hourly run)
     python push_send.py morning           the morning briefing (first run after 6 AM Central)
     python push_send.py outlook           SPC slight risk (level 2) or higher today/tomorrow
+    python push_send.py banner            the hourly current-conditions banner (replaces itself silently)
     python push_send.py test              a test message to everyone subscribed (use while setting up)
 
 Needs the GitHub secrets VAPID_PRIVATE and PUSH_TOKEN, and push_config.json (public key + mailbox address).
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -88,7 +90,7 @@ class Mailbox:
         requests.put(f"{self.url}/state", headers=self.h, data=json.dumps(st, separators=(",", ":")), timeout=30).raise_for_status()
 
 
-def send(box: Mailbox, vapid, topic: str, title, body: str, tag: str, ttl=3600, urgency="normal", url=SITE, places=None) -> int:
+def send(box: Mailbox, vapid, topic: str, title, body: str, tag: str, ttl=3600, urgency="normal", url=SITE, places=None, who=None, extra=None) -> int:
     """title may be a function of the device's matching places (to name them); places limits who gets it."""
     from pywebpush import WebPushException, webpush
     dead, n, shown = [], 0, ""
@@ -96,10 +98,11 @@ def send(box: Mailbox, vapid, topic: str, title, body: str, tag: str, ttl=3600, 
         if topic != "test" and topic not in s.get("t", []):
             continue
         mine = [p for p in (s.get("p") or ["kc"]) if places is None or p in places]
-        if places is not None and not mine:
+        if (places is not None and not mine) or (who and not who(s)):
             continue
         shown = title(mine) if callable(title) else title
-        payload = json.dumps({"title": shown, "body": body, "tag": tag, "url": url, "urgent": urgency == "high"})
+        icon = f"icons/wolf-orange-{'black' if s.get('ico') == 'black' else 'white'}.png"     # the wolf each person picked
+        payload = json.dumps({"title": shown, "body": body, "tag": tag, "url": url, "urgent": urgency == "high", "icon": icon, **(extra or {})})
         try:
             webpush(subscription_info=s["s"], data=payload, vapid_private_key=vapid, vapid_claims={"sub": "https://emmithan.github.io"},
                     ttl=ttl, headers={"Urgency": urgency}, timeout=15)
@@ -285,6 +288,121 @@ def outlook_one(box, vapid, st, days, place) -> bool:
     return changed
 
 
+# ---------- hourly current-conditions banner ----------
+KC_STATIONS = {"olathe": ("Olathe", "KOJC"), "gardner": ("Gardner", "KIXD")}
+
+
+def sun_elev(lat, lon, t: datetime) -> float:
+    d = t.timestamp() / 86400 + 2440587.5 - 2451545
+    g = math.radians(357.529 + 0.98560028 * d)
+    q = 280.459 + 0.98564736 * d
+    L = math.radians(q + 1.915 * math.sin(g) + 0.020 * math.sin(2 * g))
+    e = math.radians(23.439 - 3.6e-7 * d)
+    ra, dec = math.atan2(math.cos(e) * math.sin(L), math.cos(L)), math.asin(math.sin(e) * math.sin(L))
+    gmst = (18.697374558 + 24.06570982441908 * d) % 24
+    H, la = math.radians(gmst * 15 + lon) - ra, math.radians(lat)
+    return math.degrees(math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(H)))
+
+
+def wx_icon(text: str, day: bool) -> str:
+    t = (text or "").lower()
+    if "thunder" in t or "storm" in t:
+        return "storm"
+    if "sleet" in t or "ice pellet" in t or "freezing" in t or ("rain" in t and "snow" in t):
+        return "sleet"
+    if "snow" in t or "flurr" in t or "blizzard" in t:
+        return "snow"
+    if "rain" in t or "drizzle" in t or "shower" in t:
+        return "rain"
+    if any(w in t for w in ("fog", "mist", "haze", "smoke", "dust")):
+        return "fog"
+    if "overcast" in t or ("cloudy" in t and "partly" not in t):
+        return "cloudy"
+    if "partly" in t or "few clouds" in t or "mostly sunny" in t or "mostly clear" in t:
+        return "partly-day" if day else "partly-night"
+    if ("wind" in t or "breez" in t) and "clear" not in t and "fair" not in t and "sunny" not in t:
+        return "wind"
+    return "clear-day" if day else "clear-night"
+
+
+WX_EMOJI = {"clear-day": "☀️", "clear-night": "🌙", "partly-day": "⛅", "partly-night": "☁️", "cloudy": "☁️", "rain": "🌧️", "snow": "🌨️",
+            "sleet": "🌨️", "storm": "⛈️", "fog": "🌫️", "wind": "💨"}
+
+
+def compass16(deg) -> str:
+    return ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"][round((deg % 360) / 22.5) % 16]
+
+
+def nws_latest(station: str) -> dict | None:
+    """Latest observation from an NWS station, in the same shape as data/now_obs.json."""
+    p = requests.get(f"https://api.weather.gov/stations/{station}/observations/latest", headers=UA, timeout=20).json().get("properties", {})
+    v = lambda k: (p.get(k) or {}).get("value")
+    c2f = lambda c: None if c is None else round(c * 9 / 5 + 32)
+    kmh = lambda x: None if x is None else round(x / 1.609)
+    t = c2f(v("temperature"))
+    if t is None:
+        return None
+    feels = c2f(v("windChill")) if v("windChill") is not None else c2f(v("heatIndex")) if v("heatIndex") is not None else t
+    return {"time": p.get("timestamp"), "text": p.get("textDescription") or "", "temp_f": t, "dewpoint_f": c2f(v("dewpoint")), "feels_f": feels,
+            "rh": None if v("relativeHumidity") is None else round(v("relativeHumidity")), "wind_dir": v("windDirection"), "wind_mph": kmh(v("windSpeed")),
+            "gust_mph": kmh(v("windGust")), "station": station}
+
+
+def banner_obs(pri: str):
+    """(place name, lat, lon, observation) for a banner location: 'olathe', 'gardner' or a saved city 'Name|lat,lon'."""
+    if pri in KC_STATIONS:
+        name, stn = KC_STATIONS[pri]
+        la, lo = next((p[1], p[2]) for p in POINTS if p[0] == name)
+        try:                                                    # the hourly run already fetched these
+            o = json.loads((HERE / "data" / "now_obs.json").read_text()).get(name)
+            if o and o.get("temp_f") is not None and time.time() - datetime.fromisoformat(o["time"]).timestamp() < 2 * 3600:
+                return name, la, lo, o
+        except Exception:
+            pass
+        return name, la, lo, nws_latest(stn)
+    pts = place_points(pri)
+    if not pts:
+        return None
+    name, la, lo = pts[0]
+    st = requests.get(nws_point(la, lo)["observationStations"], headers=UA, timeout=20).json()
+    for f in st.get("features", [])[:3]:                       # nearest station that has a temperature
+        o = nws_latest(f["properties"]["stationIdentifier"])
+        if o:
+            return name, la, lo, o
+    return None
+
+
+def do_banner(box, vapid, st) -> bool:
+    groups: dict[str, int] = {}
+    for s in box.subs():
+        if "banner" in s.get("t", []):
+            groups[s.get("pri") or "olathe"] = groups.get(s.get("pri") or "olathe", 0) + 1
+    for pri in groups:
+        try:
+            got = banner_obs(pri)
+        except Exception as e:
+            log.warning("banner %s: %s", pri, e)
+            continue
+        if not got or not got[3]:
+            continue
+        name, la, lo, o = got
+        when = datetime.fromisoformat(o["time"].replace("Z", "+00:00")) if o.get("time") else datetime.now(timezone.utc)
+        icon = wx_icon(o.get("text"), sun_elev(la, lo, when) > -0.83)
+        t, f = o["temp_f"], o.get("feels_f")
+        title = f"{WX_EMOJI.get(icon, '')} {t}° {o.get('text') or ''}".strip() + (f" · feels like {f}°" if f is not None and abs(f - t) >= 3 else "")
+        bits = [name]
+        if o.get("wind_mph") is not None:
+            bits.append("Calm" if o["wind_mph"] < 2 else f"Wind {compass16(o['wind_dir']) + ' ' if o.get('wind_dir') is not None else ''}{o['wind_mph']} mph" + (f", gusts {o['gust_mph']}" if o.get("gust_mph") else ""))
+        if o.get("rh") is not None:
+            bits.append(f"Humidity {o['rh']}%")
+        if o.get("dewpoint_f") is not None:
+            bits.append(f"Dew pt {o['dewpoint_f']}°")
+        send(box, vapid, "banner", title, " · ".join(bits), tag="conditions", ttl=3600, urgency="low",
+             who=lambda s, pri=pri: (s.get("pri") or "olathe") == pri,
+             extra={"silent": True, "ts": int(when.timestamp() * 1000)})
+    return False
+
+
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     modes = (argv if argv is not None else sys.argv[1:]) or ["alerts"]
@@ -314,6 +432,8 @@ def main(argv=None) -> int:
                 changed |= do_morning(box, vapid, st)
             elif m == "outlook":
                 changed |= do_outlook(box, vapid, st)
+            elif m == "banner":
+                do_banner(box, vapid, st)
             elif m == "test":
                 send(box, vapid, "test", "✅ Timberwolf Wx alerts are working", "You'll get the alerts you picked on this device.", tag="test", ttl=600)
         except Exception as e:

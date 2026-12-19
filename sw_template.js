@@ -2,7 +2,7 @@
 // - The page and its data: always tries the network first, keeps the newest copy for offline use.
 // - Icons, chart frames and the chart/map libraries: served from the saved copy, refreshed in the background.
 // - Weather services (NWS, Open-Meteo, radar tiles): never touched; the page handles those itself.
-const V = 'tw-v__APPV__', CORE = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg'];
+const V = 'tw-v__APPV__', CORE = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg', 'icons/badge-96.png', 'icons/wolf-orange-white.png', 'icons/wolf-orange-black.png'];
 const LIBS = /^https:\/\/(cdnjs\.cloudflare\.com|unpkg\.com|cdn\.jsdelivr\.net)\//;
 
 self.addEventListener('install', e => {
@@ -52,8 +52,11 @@ self.addEventListener('fetch', e => {
 // Phone alerts: show the notification even when the app is closed, and open the app when it's tapped.
 self.addEventListener('push', e => {
   let d = {}; try { d = e.data ? e.data.json() : {}; } catch (err) { d = {title: 'Timberwolf Wx', body: e.data ? e.data.text() : ''}; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Timberwolf Wx', {body: d.body || '', icon: 'icons/icon-192.png', badge: 'icons/icon-192.png',
-    tag: d.tag || 'tw', renotify: true, requireInteraction: !!d.urgent, vibrate: d.urgent ? [300, 100, 300, 100, 300] : [150], data: {url: d.url || './'}}));
+  // the banner (current conditions) quietly replaces itself every hour; alerts buzz
+  const quiet = !!d.silent;
+  e.waitUntil(self.registration.showNotification(d.title || 'Timberwolf Wx', {body: d.body || '', icon: d.icon || 'icons/wolf-orange-white.png', badge: d.badge || 'icons/badge-96.png',
+    tag: d.tag || 'tw', renotify: !quiet, silent: quiet, requireInteraction: !!d.urgent, vibrate: quiet ? undefined : d.urgent ? [300, 100, 300, 100, 300] : [150],
+    timestamp: d.ts || Date.now(), data: {url: d.url || './'}}));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();

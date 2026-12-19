@@ -101,7 +101,7 @@ jobs:
           run alerts.py
           run spc_outlook.py
           run sky_data.py
-          run push_send.py alerts outlook morning     # phone alerts (does nothing until set up)
+          run push_send.py alerts outlook morning banner     # phone alerts + hourly conditions banner (does nothing until set up)
           run tw_forecast.py
           # light (hourly) runs pick up any balloon/model data a heavy run saved while this one was going
           if [ "$LANE" = light ]; then run save_merge.py pull; fi

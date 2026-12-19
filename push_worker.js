@@ -16,7 +16,7 @@
 // advisories in Olathe & Gardner and, only when there's something new, starts the GitHub "Timberwolf alerts" workflow,
 // which sends the notifications. Needs one more secret:  GH_TOKEN  (a GitHub token that can run Actions on the repo).
 
-const TOPICS = ['warnings', 'watches', 'morning', 'outlook'];
+const TOPICS = ['warnings', 'watches', 'morning', 'outlook', 'banner'];
 const PUSH_HOSTS = [/(^|\.)fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/, /(^|\.)push\.api\.chromium\.org$/];
 
 const KC_POINTS = [[38.8814, -94.8191], [38.8108, -94.9272]];   // Olathe, Gardner
@@ -93,7 +93,9 @@ export default {
         if (typeof k.p256dh !== 'string' || typeof k.auth !== 'string' || k.p256dh.length > 120 || k.auth.length > 40) return json({error: 'bad keys'}, 400);
         const topics = (Array.isArray(b.topics) ? b.topics : []).filter(t => TOPICS.includes(t));
         const places = [...new Set((Array.isArray(b.places) ? b.places : ['kc']).map(String).filter(p => PLACE_RE.test(p)))].slice(0, 6);
-        const meta = {s: {endpoint: s.endpoint, keys: {p256dh: k.p256dh, auth: k.auth}}, t: topics, p: places, at: Date.now()};
+        const pri = typeof b.pri === 'string' && (/^(olathe|gardner)$/.test(b.pri) || (b.pri !== 'kc' && PLACE_RE.test(b.pri))) ? b.pri : 'olathe';   // banner location
+        const ico = b.ico === 'black' ? 'black' : 'white';                                              // which orange wolf icon
+        const meta = {s: {endpoint: s.endpoint, keys: {p256dh: k.p256dh, auth: k.auth}}, t: topics, p: places, pri, ico, at: Date.now()};
         if (JSON.stringify(meta).length > 1000) return json({error: 'too long'}, 400);
         const key = await keyFor(s.endpoint);
         if (!topics.length) { await env.SUBS.delete(key); return json({ok: true, removed: true}); }

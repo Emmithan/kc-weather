@@ -1,6 +1,11 @@
 {
- "version": 11,
+ "version": 12,
  "notes": [
+  {
+   "v": 12,
+   "date": "2026-12-18",
+   "msg": "Wolf notification icons + conditions banner"
+  },
   {
    "v": 11,
    "date": "2026-12-18",
