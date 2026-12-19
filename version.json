@@ -1,6 +1,11 @@
 {
- "version": 12,
+ "version": 13,
  "notes": [
+  {
+   "v": 13,
+   "date": "2026-12-18",
+   "msg": "Settings panel + alerts card on every location"
+  },
   {
    "v": 12,
    "date": "2026-12-18",

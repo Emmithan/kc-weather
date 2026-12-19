@@ -364,7 +364,7 @@ details.why p{margin:8px 0 2px;line-height:1.55;max-width:900px}
 #userArea>section{margin-bottom:20px}
 @media(max-width:900px){.acgrid{grid-template-columns:1fr !important}}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#263445;margin-right:4px}
-header{padding-right:76px}main section{scroll-margin-top:14px}
+header{padding-right:126px}main section{scroll-margin-top:14px}
 #menuBtn{position:fixed;top:14px;right:14px;z-index:2001;width:46px;height:46px;border-radius:12px;border:1px solid var(--line);
   background:rgba(23,33,44,.95);color:var(--text);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}
 #menuBtn:hover{border-color:#8ea0b4}
@@ -380,7 +380,18 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 .seg button.on{background:#ffb347;color:#0f1720;font-weight:700}
 #menuList a{display:block;padding:9px 10px;border-radius:8px;color:var(--text);text-decoration:none;font-size:15px}
 #menuList a:hover{background:#263445}
-@media(max-width:700px){#menuBtn{top:10px;right:10px;width:42px;height:42px}header{padding-right:64px}}
+#setBtn{position:fixed;top:14px;right:70px;z-index:2001;width:46px;height:46px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(23,33,44,.95);color:var(--text);font-size:20px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+#setBtn:hover{border-color:#8ea0b4}
+#setBack{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2004;display:none}
+#settings{position:fixed;top:4vh;left:50%;transform:translateX(-50%);width:min(760px,94vw);max-height:92vh;overflow-y:auto;background:var(--card);
+  border:1px solid var(--line);border-radius:16px;z-index:2005;padding:16px 18px 24px;display:none;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+body.setOpen #settings,body.setOpen #setBack{display:block}
+#settings .mhead{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:19px;margin-bottom:6px;position:sticky;top:-16px;background:var(--card);padding:6px 0}
+#settings .mhead button{background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer}
+#settings .msec{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#ffb347;margin:18px 0 8px;font-weight:700}
+#menuList a.mset{background:#263445;font-weight:700;margin-bottom:6px}
+@media(max-width:700px){#menuBtn{top:10px;right:10px;width:42px;height:42px}#setBtn{top:10px;right:60px;width:42px;height:42px}header{padding-right:108px}}
 @media(max-width:700px){[data-cf]{grid-template-columns:1fr !important;gap:6px !important}}
 #twLoad{position:fixed;inset:0;z-index:3000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
   background:rgba(11,17,24,.9);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);transition:opacity .35s ease}
@@ -416,12 +427,22 @@ body.menuOpen #menu{transform:none}body.menuOpen #menuBack{display:block}
 <div id="menuBack"></div>
 <nav id="menu" aria-label="Menu">
   <div class="mhead"><span>Timberwolf Wx</span><button id="menuX" aria-label="Close menu">✕</button></div>
-  <div class="msec">Temperature units</div>
-  <div class="seg" data-units><button data-u="F">°F</button><button data-u="C">°C</button></div>
-  <div class="muted" style="font-size:12px;margin-top:6px">For balloon and upper-air numbers. Forecasts and current conditions are always in °F.</div>
   <div class="msec">Jump to</div>
   <div id="menuList"></div>
 </nav>
+<button id="setBtn" aria-label="Settings" title="Settings">⚙️</button>
+<div id="setBack"></div>
+<div id="settings" role="dialog" aria-label="Settings">
+  <div class="mhead"><span>⚙️ Settings</span><button id="setX" aria-label="Close settings">✕</button></div>
+  <div class="muted" style="font-size:13px">Saved on this device only.</div>
+  <div class="msec" id="setAlerts">🔔 Phone alerts</div>
+  <div id="puSet"></div>
+  <div class="msec">🌡️ Temperature units</div>
+  <div class="seg" data-units><button data-u="F">°F</button><button data-u="C">°C</button></div>
+  <div class="muted" style="font-size:12px;margin-top:6px">For balloon and upper-air numbers. Forecasts and current conditions are always in °F.</div>
+  <div class="msec">🎨 Display</div>
+  <div class="muted" style="font-size:14px">Light mode, bigger text and Spanish are coming soon.</div>
+</div>
 <header>
   <div style="display:flex;align-items:center;gap:12px">
     <img src="icons/icon-192.png" alt="" style="width:40px;height:40px;border-radius:10px">
@@ -628,13 +649,24 @@ document.querySelectorAll('[data-units] button').forEach(b => {
       let t = h.textContent.replace(/\s+/g, ' ').trim(); t = t.split(' (')[0]; if (t.includes(':') && t.indexOf(':') > 4) t = t.split(':')[0];
       return [t, h.parentElement]; }));
     const list = document.getElementById('menuList'); list.innerHTML = '';
+    const st = document.createElement('a'); st.href = '#'; st.className = 'mset'; st.textContent = '⚙️ Settings (alerts, units)';
+    st.onclick = e => { e.preventDefault(); close(); setTimeout(() => window.twSettings.open(), 60); }; list.appendChild(st);
     items.forEach(([t, el]) => { const a = document.createElement('a'); a.href = '#'; a.textContent = t;
       a.onclick = e => { e.preventDefault(); close(); setTimeout(() => el.scrollIntoView({behavior: 'smooth', block: 'start'}), 60); }; list.appendChild(a); });
     const top = document.createElement('a'); top.href = '#'; top.textContent = '↑ Back to top';
     top.onclick = e => { e.preventDefault(); close(); window.scrollTo({top: 0, behavior: 'smooth'}); }; list.appendChild(top);
   };
   document.getElementById('menuBtn').onclick = open; document.getElementById('menuX').onclick = close; document.getElementById('menuBack').onclick = close;
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { close(); window.twSettings.close(); } });
+})();
+// Settings panel (gear button, the menu, and the "Phone alerts" card on each location open it)
+window.twSettings = (() => {
+  const b = document.body, close = () => b.classList.remove('setOpen');
+  const open = section => { b.classList.remove('menuOpen'); b.classList.add('setOpen');
+    const el = section && document.getElementById(section === 'alerts' ? 'setAlerts' : section); const box = document.getElementById('settings');
+    setTimeout(() => { box.scrollTop = el ? el.offsetTop - 50 : 0; }, 30); };
+  document.getElementById('setBtn').onclick = () => open(); document.getElementById('setX').onclick = close; document.getElementById('setBack').onclick = close;
+  return {open, close};
 })();
 Chart.defaults.color = '#8ea0b4'; Chart.defaults.borderColor = '#263445';
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -998,6 +1030,7 @@ const alertUnits = t => !isF || !t ? t : t
     $('userArea').innerHTML = `
       ${alerts ? `<section class="card c12" style="margin-bottom:20px"><h2>Alerts for ${p.name}</h2>${alerts}</section>` : ''}
       <section class="card c12" style="margin-bottom:20px"><h2>Today's briefing: ${p.name}</h2><div id="uBr"></div></section>
+      <section class="card c12" style="margin-bottom:20px"><h2>Phone alerts: ${p.name}</h2><div id="uPu"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Right now: ${p.name}</h2>${nowHtml}</section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm mode: ${p.name}</h2><div id="uSt"></div></section>
       <section class="card c12" style="margin-bottom:20px"><h2>Storm outlook: next 3 days (${p.name})</h2><div id="uOl"></div></section>
@@ -3114,12 +3147,12 @@ const alertUnits = t => !isF || !t ? t : t
           if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64u(PUSHCFG.public_key)});
           const pl = pushPlaces(), pri = box.querySelector('[data-pri]').value || 'olathe', ico = (box.querySelector('[data-ico]:checked') || {}).dataset?.ico || 'white';
           await post('/subscribe', {sub: sub.toJSON(), topics: t, places: pl, pri, ico}); saved = {topics: t, on: true, ep: sub.endpoint, pl: pl.join(';'), pri, ico, icoSent: ico}; LS('tw_push', saved);
-          msg = '✅ Saved.'; chosen.splice(0, chosen.length, ...t); draw(); }
+          msg = '✅ Saved.'; chosen.splice(0, chosen.length, ...t); draw(); window.dispatchEvent(new Event('tw-push-changed')); }
         catch (e) { m(`Couldn't turn on alerts (${esc(e.message)}). Try again in a minute.`); } };
       const tb = box.querySelector('[data-test]'); if (tb) tb.onclick = () => { reg.showNotification('✅ Timberwolf Wx test alert', {body: 'This is what an alert looks like on this device.', icon: `icons/wolf-orange-${(box.querySelector('[data-ico]:checked') || {}).dataset?.ico || pushIco()}.png`, badge: 'icons/badge-96.png', tag: 'test'}); m('Sent: check your notifications.'); };
       const ps = box.querySelector('[data-pri]'); if (ps) ps.onchange = () => { if (on) m('Tap Save to switch the banner location.'); };
       box.querySelectorAll('[data-ico]').forEach(r => r.onchange = () => { box.querySelectorAll('[data-ico]').forEach(x => x.parentElement.style.borderColor = x.checked ? '#ffb347' : 'var(--line)'); if (on) m('Tap Save to use this icon.'); });
-      const ob = box.querySelector('[data-off]'); if (ob) ob.onclick = async () => { try { const ep = sub.endpoint; await sub.unsubscribe(); sub = null; LS('tw_push', {topics: chosen, on: false}); await post('/unsubscribe', {endpoint: ep}).catch(() => { }); msg = 'Alerts are off.'; draw(); } catch (e) { m(esc(e.message)); } };
+      const ob = box.querySelector('[data-off]'); if (ob) ob.onclick = async () => { try { const ep = sub.endpoint; await sub.unsubscribe(); sub = null; LS('tw_push', {topics: chosen, on: false}); await post('/unsubscribe', {endpoint: ep}).catch(() => { }); msg = 'Alerts are off.'; draw(); window.dispatchEvent(new Event('tw-push-changed')); } catch (e) { m(esc(e.message)); } };
     };
     draw();
     // keep the mailbox in sync if the browser renewed this device's push address
@@ -3127,10 +3160,29 @@ const alertUnits = t => !isF || !t ? t : t
     const resync = async () => { const s2 = LS('tw_push') || {}; sub = await reg.pushManager.getSubscription(); if (!sub || !s2.on || Notification.permission !== 'granted') return;
       const pl = pushPlaces(), pri = pushPri(), ico = pushIco(); if (s2.ep === sub.endpoint && s2.pl === pl.join(';') && (s2.pri || 'olathe') === pri && s2.icoSent === ico) return;
       await post('/subscribe', {sub: sub.toJSON(), topics: s2.topics || chosen, places: pl, pri, ico}); LS('tw_push', {...s2, ep: sub.endpoint, pl: pl.join(';'), pri, ico, icoSent: ico}); };
-    window.twPushResync = () => resync().then(() => { if (box.isConnected) draw(); }).catch(() => { });
+    window.twPushResync = () => resync().then(() => { if (box.isConnected) draw(); window.dispatchEvent(new Event('tw-push-changed')); }).catch(() => { });
     resync().catch(() => { });
   }
-  pushWidget(document.getElementById('puKC')).catch(e => { const b = document.getElementById('puKC'); if (b) b.innerHTML = `<div class="muted">Phone alerts couldn't start (${esc(e.message)}).</div>`; });
+  // the small card on each location page: alerts on/off for this place, and a way into Settings
+  async function pushCard(box, opt) {
+    if (!box) return;
+    const go = l => `<button class="btn" data-set style="${l ? 'background:#ffb347;color:#0f1720;font-weight:700;border-color:#ffb347;' : ''}padding:6px 14px">${l || '⚙️ Settings'}</button>`;
+    const render = async () => {
+      if (!box.isConnected) return window.removeEventListener('tw-push-changed', render);
+      const s = LS('tw_push') || {}, covered = opt.key === 'kc' || pushPlaces().includes(opt.key); let on = false;
+      if (PUSHCFG.public_key && s.on && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Notification.permission === 'granted') {
+        try { const reg = await navigator.serviceWorker.getRegistration(); on = !!(reg && await reg.pushManager.getSubscription()); } catch (e) { } }
+      const names = (s.topics || []).map(t => (PUSH_TOPICS.find(x => x[0] === t) || [, ''])[1].replace(/^\S+\s/, '').toLowerCase()).filter(Boolean);
+      box.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:15px;line-height:1.5">${
+        !PUSHCFG.public_key || !PUSHCFG.worker_url ? '<span class="muted">🔔 Phone alerts are coming soon.</span>'
+        : on && covered ? `<span>✅ <b>Phone alerts are on</b> for ${esc(opt.name)}${names.length ? ` <span class="muted">(${esc(names.join(', '))})</span>` : ''}.</span>${go()}`
+        : on ? `<span>🔕 <b>${esc(opt.name)} isn't covered.</b> Alerts include Olathe &amp; Gardner plus your first 5 saved cities.</span>${go()}`
+        : `<span>🔔 Get warnings, watches and a morning briefing for <b>${esc(opt.name)}</b> on this phone, even when the app is closed.</span>${go('Turn on alerts')}`}</div>`;
+      const b = box.querySelector('[data-set]'); if (b) b.onclick = () => window.twSettings.open('alerts'); };
+    window.addEventListener('tw-push-changed', render); render();
+  }
+  pushWidget(document.getElementById('puSet')).catch(e => { const b = document.getElementById('puSet'); if (b) b.innerHTML = `<div class="muted">Phone alerts couldn't start (${esc(e.message)}).</div>`; });
+  pushCard(document.getElementById('puKC'), {name: 'Olathe & Gardner', key: 'kc'});
 
   // ---------- "Best time to..." planner ----------
   // Scores every hour of the week for an activity from the Timberwolf forecast (temps, dew point, wind, rain,
@@ -3463,6 +3515,7 @@ const alertUnits = t => !isF || !t ? t : t
     try { const d = await loadPlace(p, force); done(); if (gen !== showGen) return; render(p, d);
       const wx = d.now && /rain|snow|drizzle|sleet|ice pellets|thunder|showers/i.test(d.now.text || '') && Date.now() - Date.parse(d.now.time) < 90 * 60e3 ? {[p.name]: d.now.text} : {};
       airWidget($('uAq'), {lat: +p.lat, lon: +p.lon, tz: d.tz, name: p.name});
+      pushCard($('uPu'), {name: String(p.name).split(',')[0], key: pushKey(p)});
       briefWidget($('uBr'), {id: 'u' + p.id.replace(/[^0-9a-z]/gi, '_'), tz: d.tz, name: p.name, places: [p.name], now: d.now, hourly: d.hourly, periods: d.periods,
         alerts: (d.alerts || []).map(a => ({title: a.event, until: a.ends})), climo: {id: 'uCl', lat: +p.lat, lon: +p.lon, tz: d.tz},
         spcPts: [{name: p.name, lat: +p.lat, lon: +p.lon}]}).catch(() => { });
